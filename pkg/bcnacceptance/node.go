@@ -305,16 +305,25 @@ func (n *RunningBCN) WaitEvent(timeout time.Duration, afterSeq int64, match func
 	return AuditEvent{}, errors.New("timed out waiting for matching audit event")
 }
 
-// ApprovePendingReviews approves all pending conversations for agentID.
-func (n *RunningBCN) ApprovePendingReviews(agentID string) int {
+// ListPendingReviews returns all pending review conversations for agentID.
+func (n *RunningBCN) ListPendingReviews(agentID string) ([]ReviewConversation, error) {
 	var resp struct {
 		Reviews []ReviewConversation `json:"reviews"`
 	}
 	if err := n.AdminCall("reviews.list", map[string]any{"agent": agentID, "status": "pending"}, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Reviews, nil
+}
+
+// ApprovePendingReviews approves all pending conversations for agentID.
+func (n *RunningBCN) ApprovePendingReviews(agentID string) int {
+	revs, err := n.ListPendingReviews(agentID)
+	if err != nil {
 		return 0
 	}
 	approved := 0
-	for _, r := range resp.Reviews {
+	for _, r := range revs {
 		if err := n.AdminCall("reviews.decide", map[string]any{
 			"agentId":        agentID,
 			"conversationId": r.ID,

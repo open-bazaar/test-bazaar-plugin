@@ -75,12 +75,24 @@ func PackageEmbedFS(fsys fs.FS, subdir, outZip string) ([]string, error) {
 	return rels, nil
 }
 
-// WriteHarnessNodeConfig writes a minimal BCN config.toml binding channel-e2e and pluginID.
-func WriteHarnessNodeConfig(homeDir, agentID, pluginID, channelURL, sandbox string, idleTimeout int, opts map[string]any) error {
-	if sandbox == "" {
-		sandbox = "workspace-write"
+// CopyFixtureAttachment writes fixtures/harness/attachment.txt into homeDir/workspaces/agentID.
+func CopyFixtureAttachment(fsys fs.FS, homeDir, agentID string) ([]byte, error) {
+	raw, err := fs.ReadFile(fsys, "harness/attachment.txt")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded fixture attachment: %w", err)
 	}
-	var hOpts strings.Builder
+	wsDir := filepath.Join(homeDir, "workspaces", agentID)
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		return nil, fmt.Errorf("mkdir agent workspace: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "attachment.txt"), raw, 0o600); err != nil {
+		return nil, fmt.Errorf("write workspace attachment: %w", err)
+	}
+	return raw, nil
+}
+
+func formatTOMLOptions(opts map[string]any) string {
+	var sb strings.Builder
 	keys := make([]string, 0, len(opts))
 	for k := range opts {
 		keys = append(keys, k)
@@ -94,21 +106,57 @@ func WriteHarnessNodeConfig(homeDir, agentID, pluginID, channelURL, sandbox stri
 		switch tv := v.(type) {
 		case string:
 			if tv != "" {
-				fmt.Fprintf(&hOpts, "%s = %q\n", k, tv)
+				fmt.Fprintf(&sb, "%s = %q\n", k, tv)
 			}
 		case bool:
-			fmt.Fprintf(&hOpts, "%s = %t\n", k, tv)
+			fmt.Fprintf(&sb, "%s = %t\n", k, tv)
 		case float64:
 			if tv == float64(int64(tv)) {
-				fmt.Fprintf(&hOpts, "%s = %d\n", k, int64(tv))
+				fmt.Fprintf(&sb, "%s = %d\n", k, int64(tv))
 			} else {
-				fmt.Fprintf(&hOpts, "%s = %g\n", k, tv)
+				fmt.Fprintf(&sb, "%s = %g\n", k, tv)
 			}
 		case int:
-			fmt.Fprintf(&hOpts, "%s = %d\n", k, tv)
+			fmt.Fprintf(&sb, "%s = %d\n", k, tv)
 		default:
-			fmt.Fprintf(&hOpts, "%s = %q\n", k, fmt.Sprint(tv))
+			fmt.Fprintf(&sb, "%s = %q\n", k, fmt.Sprint(tv))
 		}
+	}
+	return sb.String()
+}
+
+// WriteChannelNodeConfig writes a minimal BCN config.toml binding channelPluginID and harness-e2e-echo.
+func WriteChannelNodeConfig(homeDir, agentID, agentName, channelPluginID string, opts map[string]any) error {
+	if agentName == "" {
+		agentName = "Channel Test"
+	}
+	cfg := fmt.Sprintf(`version = 1
+revision = 1
+
+[[agents]]
+id = %q
+name = %q
+mode = "dangerous_individual"
+sandbox = "danger-full-access"
+idle_timeout = 0
+
+[[agents.channels]]
+id = "%s-1"
+plugin = %q
+
+[agents.channels.options]
+%s
+[[agents.harnesses]]
+id = "harness-e2e-echo-1"
+plugin = "harness-e2e-echo"
+`, agentID, agentName, channelPluginID, channelPluginID, formatTOMLOptions(opts))
+	return os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte(cfg), 0o600)
+}
+
+// WriteHarnessNodeConfig writes a minimal BCN config.toml binding channel-e2e and pluginID.
+func WriteHarnessNodeConfig(homeDir, agentID, pluginID, channelURL, sandbox string, idleTimeout int, opts map[string]any) error {
+	if sandbox == "" {
+		sandbox = "workspace-write"
 	}
 	cfg := fmt.Sprintf(`version = 1
 revision = 1
@@ -132,6 +180,6 @@ id = "%s-1"
 plugin = %q
 
 [agents.harnesses.options]
-%s`, agentID, sandbox, idleTimeout, channelURL, pluginID, pluginID, hOpts.String())
+%s`, agentID, sandbox, idleTimeout, channelURL, pluginID, pluginID, formatTOMLOptions(opts))
 	return os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte(cfg), 0o600)
 }

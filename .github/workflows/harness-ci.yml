@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: open-bazaar/test-bazaar-plugin
-          ref: v1
+          ref: v0
           path: runner
 
       - name: Setup Go
@@ -153,7 +153,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
 
       - name: Run Offline Plugin Checks
-        uses: open-bazaar/test-bazaar-plugin/offline@v1
+        uses: open-bazaar/test-bazaar-plugin/offline@v0
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
           bcn-ref: ${{ inputs.bcn-ref }}
@@ -228,7 +228,7 @@ jobs:
           docker exec "$gateway" magpie group add "$MODEL_ALIAS" "models=$GATEWAY_MODEL"
 
       - name: Run Shared Harness Acceptance
-        uses: open-bazaar/test-bazaar-plugin/harness@v1
+        uses: open-bazaar/test-bazaar-plugin/harness@v0
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
           profile: ${{ inputs.profile }}
