@@ -1,5 +1,7 @@
 .artifacts/
 node_modules/
 harness/node_modules/
+__pycache__/
+*.pyc
 *.exe
 *.zip
