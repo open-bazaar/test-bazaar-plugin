@@ -93,7 +93,10 @@ local function processInbox(sess)
   local lastMsg = nil
 
   for rawLine in (inbox .. "\n"):gmatch("(.-)\r?\n") do
-    if rawLine ~= "" then
+    if rawLine == "" or rawLine == "New messages:" or rawLine == "Referenced messages:" then
+      lastMsg = nil
+      lastQuoteId = nil
+    else
       local refId, refRest = rawLine:match("^%[%d+/%d+ seq=%d+ msg=([0-9a-f%-]+) [^%]]*%] (.*)$")
       if refId then
         local _, body = parseSender(refRest)
