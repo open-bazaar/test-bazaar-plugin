@@ -1,0 +1,252 @@
+name: Reusable Harness Plugin CI
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref of the caller repository to check out (defaults to github.sha)'
+        required: false
+        type: string
+        default: ''
+      plugin-dir:
+        description: 'Plugin directory containing plugin.toml'
+        required: false
+        type: string
+        default: '.'
+      profile:
+        description: 'Path to harness acceptance profile JSON (defaults to <plugin-dir>/tests/acceptance.json)'
+        required: false
+        type: string
+        default: ''
+      scenarios:
+        description: 'Optional comma-separated explicit scenario list (defaults to all 8 canonical scenarios)'
+        required: false
+        type: string
+        default: ''
+      skip-scenarios:
+        description: 'Comma-separated scenarios to skip (merged with profile skip_scenarios)'
+        required: false
+        type: string
+        default: ''
+      bcn-ref:
+        description: 'Git ref of yuchanns/bazaar-compute-node/cmd/bcn to build'
+        required: false
+        type: string
+        default: '0.4'
+      host-version:
+        description: 'HostVersion ldflag passed when installing bcn'
+        required: false
+        type: string
+        default: '0.4.0-rc.1'
+      extra-test-dir:
+        description: 'Optional Go module directory for plugin-owned offline tests (e.g. tests)'
+        required: false
+        type: string
+        default: ''
+      extra-test-run:
+        description: 'Go test regex when extra-test-dir is set'
+        required: false
+        type: string
+        default: 'TestOffline'
+      extra-test-cmd:
+        description: 'Optional custom bash command for plugin-owned offline tests'
+        required: false
+        type: string
+        default: ''
+      setup-cli-script:
+        description: 'Bash snippet to install the target harness CLI and sandbox dependencies on ubuntu-24.04'
+        required: true
+        type: string
+      gateway-model-alias:
+        description: 'Optional Magpie model group alias routed to the gateway model (e.g. gemini-3.8-flash)'
+        required: false
+        type: string
+        default: ''
+      gateway-context-size:
+        description: 'Context size passed to yuchanns/setup-ai-gateway'
+        required: false
+        type: string
+        default: '131072'
+      use-prefix-cache:
+        description: 'Enable exact llama.cpp KV prefix cache preheat via @actions/cache'
+        required: false
+        type: boolean
+        default: true
+      artifact-prefix:
+        description: 'Prefix for uploaded E2E artifact names'
+        required: false
+        type: string
+        default: 'harness-e2e'
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan Scenarios
+    runs-on: ubuntu-24.04
+    outputs:
+      scenarios: ${{ steps.plan.outputs.scenarios }}
+      has-scenarios: ${{ steps.plan.outputs.has-scenarios }}
+    steps:
+      - name: Checkout target plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          path: target
+
+      - name: Checkout acceptance runner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: open-bazaar/test-bazaar-plugin
+          ref: v1
+          path: runner
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - name: Compute active scenario matrix
+        id: plan
+        env:
+          PLUGIN_DIR: ${{ inputs.plugin-dir }}
+          PROFILE: ${{ inputs.profile }}
+          SCENARIOS: ${{ inputs.scenarios }}
+          SKIP_SCENARIOS: ${{ inputs.skip-scenarios }}
+        run: |
+          abs_plugin="$(cd "target/${PLUGIN_DIR}" && pwd)"
+          args=(--plan --plugin-dir "$abs_plugin")
+          if [[ -n "$PROFILE" ]]; then
+            args+=(--profile "$PROFILE")
+          fi
+          if [[ -n "$SCENARIOS" ]]; then
+            args+=(--scenarios "$SCENARIOS")
+          fi
+          if [[ -n "$SKIP_SCENARIOS" ]]; then
+            args+=(--skip-scenarios "$SKIP_SCENARIOS")
+          fi
+          matrix="$(cd runner && go run ./cmd/bcn-harness-acceptance "${args[@]}")"
+          echo "Active scenarios: $matrix"
+          echo "scenarios=$matrix" >> "$GITHUB_OUTPUT"
+          if [[ "$matrix" != "[]" && "$matrix" != "null" ]]; then
+            echo "has-scenarios=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-scenarios=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  checks:
+    name: Checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Run Offline Plugin Checks
+        uses: open-bazaar/test-bazaar-plugin/offline@v1
+        with:
+          plugin-dir: ${{ inputs.plugin-dir }}
+          bcn-ref: ${{ inputs.bcn-ref }}
+          host-version: ${{ inputs.host-version }}
+          extra-test-dir: ${{ inputs.extra-test-dir }}
+          extra-test-run: ${{ inputs.extra-test-run }}
+          extra-test-cmd: ${{ inputs.extra-test-cmd }}
+
+  e2e:
+    name: E2E (${{ matrix.scenario }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.has-scenarios == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.plan.outputs.scenarios) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Setup Harness CLI
+        run: ${{ inputs.setup-cli-script }}
+
+      - name: Install bcn
+        env:
+          GOPRIVATE: github.com/yuchanns/bazaar-compute-node
+          BCN_REF: ${{ inputs.bcn-ref }}
+          BCN_HOST_VERSION: ${{ inputs.host-version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" "github.com/yuchanns/bazaar-compute-node/cmd/bcn@${BCN_REF}"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/bcn" --version
+
+      - name: Preheat Prefix Cache Proxy Image
+        if: ${{ inputs.use-prefix-cache }}
+        run: |
+          for attempt in 1 2 3; do
+            if docker pull node:24.18.0-bookworm-slim; then
+              exit 0
+            fi
+          done
+          exit 1
+
+      - name: Gateway
+        uses: yuchanns/setup-ai-gateway@564af746413273335294b725ff195acde1501f3d
+        id: gateway
+        with:
+          context-size: ${{ inputs.gateway-context-size }}
+
+      - name: Configure Gateway Model Alias
+        if: ${{ inputs.gateway-model-alias != '' }}
+        env:
+          GATEWAY_MODEL: ${{ steps.gateway.outputs.model }}
+          MODEL_ALIAS: ${{ inputs.gateway-model-alias }}
+        run: |
+          gateway=$(docker ps --filter 'label=com.docker.compose.service=magpie' --filter "publish=${AI_GATEWAY_BASE_URL##*:}" --quiet)
+          docker exec "$gateway" magpie group add "$MODEL_ALIAS" "models=$GATEWAY_MODEL"
+
+      - name: Run Shared Harness Acceptance
+        uses: open-bazaar/test-bazaar-plugin/harness@v1
+        with:
+          plugin-dir: ${{ inputs.plugin-dir }}
+          profile: ${{ inputs.profile }}
+          scenario: ${{ matrix.scenario }}
+          skip-scenarios: ${{ inputs.skip-scenarios }}
+          model: ${{ inputs.gateway-model-alias || steps.gateway.outputs.model }}
+          artifacts-dir: ${{ github.workspace }}/.artifacts
+          use-prefix-cache: ${{ inputs.use-prefix-cache }}
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: ${{ inputs.artifact-prefix }}-${{ matrix.scenario }}
+          path: |
+            .artifacts/gateway-resources.jsonl
+            .artifacts/preheat/
+            .artifacts/e2e/**/*.log
+            .artifacts/e2e/**/*.jsonl
+          include-hidden-files: true
+          if-no-files-found: warn

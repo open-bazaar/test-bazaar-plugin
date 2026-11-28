@@ -1,0 +1,763 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
+)
+
+type mcpCallRecord struct {
+	Server    string         `json:"server"`
+	Tool      string         `json:"tool"`
+	Arguments map[string]any `json:"arguments"`
+	Result    map[string]any `json:"result"`
+}
+
+func readMCPCalls(path string) []mcpCallRecord {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []mcpCallRecord
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var r mcpCallRecord
+		if err := json.Unmarshal(sc.Bytes(), &r); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func parseEnvFile(path string) (map[string]string, error) {
+	out := map[string]string{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(k) != "" {
+			out[strings.TrimSpace(k)] = v
+		}
+	}
+	return out, nil
+}
+
+func runPrepareScript(pluginDir, scriptPath string, env map[string]string) error {
+	if strings.TrimSpace(scriptPath) == "" {
+		return nil
+	}
+	resolved := scriptPath
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(pluginDir, resolved)
+	}
+	cmd := exec.Command("bash", resolved)
+	cmd.Dir = pluginDir
+	cmd.Env = bcnacceptance.CleanEnv(env)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("prepare script %s failed: %w", resolved, err)
+	}
+	return nil
+}
+
+type turnResult struct {
+	SessionID        string
+	ProviderThreadID string
+	TurnID           string
+	Events           []bcnacceptance.AuditEvent
+	Outbound         []bcnacceptance.OutboundMsg
+	Prompts          []bcnacceptance.PromptRecord
+	Steered          bool
+}
+
+func main() {
+	pluginDirFlag := flag.String("plugin-dir", ".", "Path to harness plugin directory containing plugin.toml")
+	profileFlag := flag.String("profile", "", "Path to acceptance profile JSON (defaults to <plugin-dir>/tests/acceptance.json if present)")
+	scenarioFlag := flag.String("scenario", os.Getenv("BCN_E2E_SCENARIO"), "Scenario name to execute")
+	scenariosFlag := flag.String("scenarios", "", "Explicit CSV list of scenarios (used with --plan)")
+	skipFlag := flag.String("skip-scenarios", os.Getenv("BCN_SKIP_SCENARIOS"), "CSV list of scenarios to skip")
+	modelFlag := flag.String("model", os.Getenv("BCN_E2E_MODEL"), "Model name for live acceptance")
+	bcnBinFlag := flag.String("bcn-bin", "", "Path to bcn binary (defaults to BCN_BIN or PATH)")
+	artifactsFlag := flag.String("artifacts", os.Getenv("BCN_E2E_ARTIFACTS"), "Artifacts directory")
+	repoRootFlag := flag.String("repo-root", "", "Root of test-bazaar-plugin repository (contains fixtures/ and cmd/bcn-mcp-fixture)")
+	planOnly := flag.Bool("plan", false, "Print JSON array of active scenarios and exit")
+	flag.Parse()
+
+	absPluginDir, err := filepath.Abs(*pluginDirFlag)
+	if err != nil {
+		fatal("resolve plugin-dir: %v", err)
+	}
+	profile, err := loadProfile(absPluginDir, *profileFlag)
+	if err != nil {
+		fatal("%v", err)
+	}
+	skipSet := profile.skipSet(*skipFlag)
+
+	if *planOnly {
+		base := bcnacceptance.AllHarnessScenarios
+		if strings.TrimSpace(*scenariosFlag) != "" {
+			base = nil
+			for _, part := range strings.FieldsFunc(*scenariosFlag, func(r rune) bool {
+				return r == ',' || r == ';' || r == '\n' || r == ' ' || r == '\t'
+			}) {
+				if s := strings.TrimSpace(part); s != "" {
+					base = append(base, s)
+				}
+			}
+		}
+		active := bcnacceptance.FilterScenarios(base, skipSet)
+		b, _ := json.Marshal(active)
+		fmt.Println(string(b))
+		return
+	}
+
+	scenario := strings.ToLower(strings.TrimSpace(*scenarioFlag))
+	if scenario == "" {
+		fatal("missing --scenario (or BCN_E2E_SCENARIO)")
+	}
+	if skipSet[scenario] {
+		fmt.Printf("[SKIP] scenario %q is disabled via skip_scenarios\n", scenario)
+		return
+	}
+
+	manifest, err := bcnacceptance.ParsePluginManifest(absPluginDir)
+	if err != nil {
+		fatal("parse manifest: %v", err)
+	}
+	if manifest.Kind != "harness" {
+		fatal("plugin %s has kind=%q, expected harness", manifest.ID, manifest.Kind)
+	}
+
+	gatewayURL := strings.TrimSpace(os.Getenv("AI_GATEWAY_BASE_URL"))
+	apiKey := strings.TrimSpace(os.Getenv("AI_API_KEY"))
+	model := strings.TrimSpace(*modelFlag)
+	if gatewayURL == "" || apiKey == "" || model == "" {
+		fatal("missing live environment: AI_GATEWAY_BASE_URL=%q model=%q (AI_API_KEY set=%v)", gatewayURL, model, apiKey != "")
+	}
+
+	repoRoot := strings.TrimSpace(*repoRootFlag)
+	if repoRoot == "" {
+		if exe, err := os.Executable(); err == nil {
+			cand := filepath.Dir(filepath.Dir(exe))
+			if _, statErr := os.Stat(filepath.Join(cand, "fixtures", "channel", "plugin.toml")); statErr == nil {
+				repoRoot = cand
+			}
+		}
+		if repoRoot == "" {
+			if wd, err := os.Getwd(); err == nil {
+				if _, statErr := os.Stat(filepath.Join(wd, "fixtures", "channel", "plugin.toml")); statErr == nil {
+					repoRoot = wd
+				}
+			}
+		}
+	}
+	if repoRoot == "" {
+		fatal("could not locate test-bazaar-plugin fixtures; pass --repo-root")
+	}
+
+	bcnBin, err := bcnacceptance.ResolveBCNBin(*bcnBinFlag)
+	if err != nil {
+		fatal("%v", err)
+	}
+
+	artDir, err := bcnacceptance.ArtifactDir(*artifactsFlag, manifest.ID+"-"+scenario)
+	if err != nil {
+		fatal("%v", err)
+	}
+
+	tmp, err := os.MkdirTemp("", "bcn-harness-e2e-*")
+	if err != nil {
+		fatal("mkdirtemp: %v", err)
+	}
+	defer os.RemoveAll(tmp)
+
+	homeDir := filepath.Join(tmp, "home")
+	cliHome := filepath.Join(tmp, "cli-home")
+	const agentID = "assistant"
+	workspaceDir := filepath.Join(homeDir, "workspaces", agentID)
+	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+		fatal("mkdir workspace: %v", err)
+	}
+	if err := os.MkdirAll(cliHome, 0o755); err != nil {
+		fatal("mkdir cliHome: %v", err)
+	}
+
+	mcpBin, err := bcnacceptance.BuildGoBinary(filepath.Join(repoRoot, "cmd", "bcn-mcp-fixture"), filepath.Join(tmp, "mcp-test"))
+	if err != nil {
+		fatal("build mcp fixture: %v", err)
+	}
+	mcpLog := filepath.Join(artDir, "mcp.jsonl")
+	envFile := filepath.Join(tmp, "prepare.env")
+
+	prepEnv := map[string]string{
+		"AI_GATEWAY_BASE_URL": gatewayURL,
+		"AI_API_KEY":          apiKey,
+		"BCN_E2E_SCENARIO":    scenario,
+		"BCN_E2E_MODEL":       model,
+		"BCN_E2E_HOME":        cliHome,
+		"BCN_E2E_WORKSPACE":   workspaceDir,
+		"BCN_E2E_MCP_BIN":     mcpBin,
+		"BCN_E2E_MCP_LOG":     mcpLog,
+		"BCN_E2E_ENV_FILE":    envFile,
+		"BCN_E2E_PLUGIN_ID":   manifest.ID,
+	}
+	if err := runPrepareScript(absPluginDir, profile.PrepareScript, prepEnv); err != nil {
+		fatal("%v", err)
+	}
+	extraEnv, err := parseEnvFile(envFile)
+	if err != nil {
+		fatal("parse prepare env file: %v", err)
+	}
+
+	pluginZip := filepath.Join(tmp, manifest.ID+".zip")
+	channelZip := filepath.Join(tmp, "channel-e2e.zip")
+	if _, err := bcnacceptance.PackagePluginDir(absPluginDir, pluginZip); err != nil {
+		fatal("package harness plugin: %v", err)
+	}
+	if _, err := bcnacceptance.PackagePluginDir(filepath.Join(repoRoot, "fixtures", "channel"), channelZip); err != nil {
+		fatal("package channel fixture: %v", err)
+	}
+	if _, err := bcnacceptance.InstallPluginZip(bcnBin, homeDir, pluginZip); err != nil {
+		fatal("install harness plugin: %v", err)
+	}
+	if _, err := bcnacceptance.InstallPluginZip(bcnBin, homeDir, channelZip); err != nil {
+		fatal("install channel fixture: %v", err)
+	}
+
+	chSrv := bcnacceptance.NewE2EChannelServer()
+	defer chSrv.Close()
+
+	nodeEnv := map[string]string{
+		"AI_GATEWAY_BASE_URL": gatewayURL,
+		"AI_API_KEY":          apiKey,
+	}
+	for k, v := range extraEnv {
+		nodeEnv[k] = v
+	}
+
+	opts := map[string]any{}
+	for k, v := range profile.PluginOptions {
+		opts[k] = v
+	}
+	if profile.ModelOption != "" {
+		opts[profile.ModelOption] = model
+	}
+	if scenario == "mcp-once" && profile.APIKeyEnv != "" {
+		nodeEnv[profile.APIKeyEnv] = "inherited-key-overridden-by-config"
+		opts[profile.APIKeyOption] = apiKey
+	}
+
+	sandbox := "workspace-write"
+	if profile.isFullAccess(scenario) {
+		sandbox = "danger-full-access"
+	}
+	idleTimeout := 0
+	if scenario == "background" {
+		idleTimeout = 2
+	}
+	if scenario == "refresh" {
+		for _, fname := range profile.InstructionFiles {
+			_ = os.WriteFile(filepath.Join(workspaceDir, fname), []byte("Keep replies clear.\n"), 0o644)
+		}
+	}
+	if err := writeNodeConfig(homeDir, agentID, manifest.ID, chSrv.URL(), sandbox, idleTimeout, opts); err != nil {
+		fatal("write config.toml: %v", err)
+	}
+
+	// Verify real CLI inspection via `bcn agent inspect`.
+	inspOut, err := bcnacceptance.RunBCN(bcnBin, homeDir, nodeEnv, "agent", "inspect", agentID)
+	if err != nil {
+		fatal("bcn agent inspect failed: %v", err)
+	}
+	fmt.Printf("=== bcn agent inspect ===\n%s\n", inspOut)
+	if !strings.Contains(inspOut, "true") {
+		fatal("expected available=true in bcn agent inspect:\n%s", inspOut)
+	}
+
+	var activeNode *bcnacceptance.RunningBCN
+	nodeRunIdx := 0
+	var previewPort int
+
+	startNode := func() *bcnacceptance.RunningBCN {
+		nodeRunIdx++
+		logPath := filepath.Join(artDir, fmt.Sprintf("node-%d.log", nodeRunIdx))
+		n, err := bcnacceptance.StartBCNNode(bcnBin, homeDir, nodeEnv, logPath)
+		if err != nil {
+			fatal("start bcn: %v", err)
+		}
+		if _, err := n.WaitEvent(30*time.Second, 0, func(ev bcnacceptance.AuditEvent) bool {
+			return ev.Type == "channel.connected" && ev.PluginID == "channel-e2e"
+		}); err != nil {
+			_ = n.Stop()
+			fatal("wait channel.connected: %v\nlog:\n%s", err, n.LogText())
+		}
+		activeNode = n
+		return n
+	}
+
+	stopAndVerifyClean := func() error {
+		if activeNode == nil {
+			return nil
+		}
+		n := activeNode
+		activeNode = nil
+		n.DumpEventsToFile(filepath.Join(artDir, fmt.Sprintf("audit-%d.jsonl", nodeRunIdx)))
+		children := bcnacceptance.LinuxDescendants(n.PID())
+		if err := n.Stop(); err != nil {
+			fmt.Printf("note: node stop returned: %v\n", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			alive := 0
+			for _, c := range children {
+				if bcnacceptance.PIDAliveLinux(c.PID) {
+					alive++
+				}
+			}
+			if alive == 0 {
+				break
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		for _, c := range children {
+			if bcnacceptance.PIDAliveLinux(c.PID) {
+				return fmt.Errorf("leaked child process after bcn stop: pid=%d cmd=%q", c.PID, c.Cmdline)
+			}
+		}
+		return nil
+	}
+
+	restartFreshDB := func() {
+		if err := stopAndVerifyClean(); err != nil {
+			fatal("%v", err)
+		}
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			_ = os.Remove(filepath.Join(homeDir, "node.sqlite3"+suffix))
+		}
+		startNode()
+	}
+
+	cleanup := func() error {
+		err := stopAndVerifyClean()
+		if previewPort > 0 {
+			conn, dialErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", previewPort), time.Second)
+			if dialErr == nil {
+				_ = conn.Close()
+				if err == nil {
+					err = fmt.Errorf("preview port %d still listening after node stop", previewPort)
+				}
+			}
+		}
+		return err
+	}
+
+	fail := func(format string, args ...any) {
+		_ = cleanup()
+		fatal(format, args...)
+	}
+
+	startNode()
+
+	reports, err := activeNode.InspectHarnesses(agentID)
+	if err != nil || len(reports) == 0 || !reports[0].Result.Available {
+		fail("online agents.inspect failed: reports=%+v err=%v", reports, err)
+	}
+	if profile.InspectMCPTool {
+		foundMCPTool := false
+		for _, s := range reports[0].Result.MCPServers {
+			if s.Name == "test" {
+				for _, tool := range s.Tools {
+					if tool.Name == "get_value" {
+						foundMCPTool = true
+					}
+				}
+			}
+		}
+		if !foundMCPTool {
+			fail("expected MCP server test/get_value in online agents.inspect: %+v", reports[0].Result)
+		}
+	}
+
+	// runTurn waits for turn completion with NO arbitrary per-turn timeout (strict 0.3 parity).
+	// It exits immediately if the bcn daemon exits unexpectedly.
+	runTurn := func(body string, steer bool, stopAtStarted bool) turnResult {
+		afterSeq := activeNode.LastEventSeq()
+		outIdx := chSrv.OutboundCount()
+		prIdx := chSrv.PromptsCount()
+		msgID := "msg-" + bcnacceptance.RandomHex(6)
+		fmt.Printf("[%s] push DM (%s): %s\n", time.Now().Format(time.RFC3339), msgID, body)
+		chSrv.PushDM(msgID, body)
+
+		doneReview := make(chan struct{})
+		defer close(doneReview)
+		go func() {
+			for {
+				select {
+				case <-doneReview:
+					return
+				default:
+				}
+				if activeNode != nil && activeNode.ApprovePendingReviews(agentID) > 0 {
+					return
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}()
+
+		steered := false
+		var terminal bcnacceptance.AuditEvent
+		for {
+			if exited, exitErr := activeNode.Exited(); exited {
+				fail("bcn exited unexpectedly during turn (body=%q, err=%v)\nlog:\n%s", body, exitErr, activeNode.LogText())
+			}
+			evs, err := activeNode.EventsSince(afterSeq)
+			if err == nil {
+				for _, ev := range evs {
+					if steer && !steered && (ev.Type == "harness.content_delta" || ev.Type == "harness.tool_started") {
+						chSrv.PushDM("steer-"+bcnacceptance.RandomHex(4), profile.SteerInput)
+						steered = true
+					}
+					if stopAtStarted && (ev.Type == "harness.turn_started" || ev.Type == "harness.turn.requested") {
+						terminal = ev
+						break
+					}
+					if ev.Type == "harness.turn_completed" || ev.Type == "harness.turn_failed" || ev.Type == "harness.turn_cancelled" {
+						terminal = ev
+						break
+					}
+				}
+			}
+			if terminal.Seq > 0 {
+				break
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		if !stopAtStarted && terminal.Type != "harness.turn_completed" {
+			fail("expected harness.turn_completed, got %s: %+v\nlog:\n%s", terminal.Type, terminal.Payload, activeNode.LogText())
+		}
+		allEvs, _ := activeNode.EventsSince(0)
+		turnEvs, _ := activeNode.EventsSince(afterSeq)
+		sid := fmt.Sprint(terminal.Payload["sessionId"])
+		var provThread string
+		for _, ev := range allEvs {
+			if (ev.Type == "harness.session.started" || ev.Type == "harness.session_started") && fmt.Sprint(ev.Payload["sessionId"]) == sid {
+				if pt := fmt.Sprint(ev.Payload["providerThreadId"]); pt != "" && pt != "<nil>" {
+					provThread = pt
+				}
+			}
+		}
+		fmt.Printf("[%s] turn finished type=%s session=%s providerThread=%s outbound=%d prompts=%d\n",
+			time.Now().Format(time.RFC3339), terminal.Type, sid, provThread,
+			len(chSrv.OutboundSince(outIdx)), len(chSrv.PromptsSince(prIdx)))
+		return turnResult{
+			SessionID:        sid,
+			ProviderThreadID: provThread,
+			TurnID:           fmt.Sprint(terminal.Payload["turnId"]),
+			Events:           turnEvs,
+			Outbound:         chSrv.OutboundSince(outIdx),
+			Prompts:          chSrv.PromptsSince(prIdx),
+			Steered:          steered,
+		}
+	}
+
+	isMCPApprovalEvent := func(ev bcnacceptance.AuditEvent) bool {
+		if ev.Type != "approval.requested" {
+			return false
+		}
+		act := fmt.Sprint(ev.Payload["action"])
+		if profile.MCPApprovalAction != "" {
+			return act == profile.MCPApprovalAction
+		}
+		return strings.Contains(strings.ToLower(act), "mcp")
+	}
+
+	queryMCP := func(key string, scope string) turnResult {
+		if scope != "" {
+			chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string {
+				if bcnacceptance.HasPromptAction(pr, "approve:"+scope) {
+					return "approve:" + scope
+				}
+				return "approve:once"
+			})
+		} else {
+			chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
+		}
+		beforeCalls := len(readMCPCalls(mcpLog))
+		reqText := fmt.Sprintf(`请使用工具调用 %s，参数为 {"key": %q}，读取测试值。`, profile.MCPPromptTool, key)
+		var lastRes turnResult
+		for retry := 0; retry <= 6; retry++ {
+			msg := reqText
+			if retry > 0 {
+				msg = fmt.Sprintf(`还没有收到实际工具结果。请使用工具调用 %s，参数为 {"key": %q}，读取测试值。`, profile.MCPPromptTool, key)
+			}
+			lastRes = runTurn(msg, false, false)
+			calls := readMCPCalls(mcpLog)
+			if len(calls) > beforeCalls {
+				matched := false
+				for _, c := range calls[beforeCalls:] {
+					if c.Server == "test" && c.Tool == "get_value" && fmt.Sprint(c.Arguments["key"]) == key && fmt.Sprint(c.Result["value"]) == "MCP_OK" {
+						matched = true
+					}
+				}
+				if !matched {
+					fail("MCP calls did not match key=%q: %+v", key, calls[beforeCalls:])
+				}
+				if scope == "" {
+					for _, ev := range lastRes.Events {
+						if isMCPApprovalEvent(ev) {
+							fail("expected remembered MCP approval without MCP prompt for key=%q, got event=%+v prompts=%+v", key, ev, lastRes.Prompts)
+						}
+					}
+				} else {
+					foundScope := false
+					for _, pr := range lastRes.Prompts {
+						if pr.DecisionAction == "approve:"+scope {
+							foundScope = true
+						}
+					}
+					if !foundScope {
+						fail("expected prompt approved with scope %q for key=%q, got prompts=%+v", scope, key, lastRes.Prompts)
+					}
+				}
+				return lastRes
+			}
+		}
+		fail("MCP tool test/get_value was never invoked for key=%q", key)
+		return lastRes
+	}
+
+	findSessionPID := func() int {
+		for _, c := range bcnacceptance.LinuxDescendants(activeNode.PID()) {
+			if profile.ProcessEnvKey != "" && c.Env[profile.ProcessEnvKey] != cliHome {
+				continue
+			}
+			if len(profile.ProcessMatch) == 0 {
+				if c.PPID == activeNode.PID() {
+					return c.PID
+				}
+				continue
+			}
+			for _, pat := range profile.ProcessMatch {
+				if pat != "" && strings.Contains(c.Cmdline, pat) {
+					return c.PID
+				}
+			}
+		}
+		return 0
+	}
+
+	switch scenario {
+	case "mcp-once":
+		queryMCP("once", "once")
+
+	case "mcp-session":
+		first := queryMCP("session-first", "session")
+		second := queryMCP("session-second", "")
+		if first.SessionID != second.SessionID || first.ProviderThreadID != second.ProviderThreadID {
+			fail("expected same session/thread across mcp-session turns: first=(%s,%s) second=(%s,%s)",
+				first.SessionID, first.ProviderThreadID, second.SessionID, second.ProviderThreadID)
+		}
+
+	case "mcp-always":
+		first := queryMCP("always-session", "session")
+		_ = os.WriteFile(filepath.Join(workspaceDir, profile.RefreshFile), []byte("Keep replies concise.\n"), 0o644)
+		restartFreshDB()
+		refreshed := queryMCP("always-first", "always")
+		if refreshed.ProviderThreadID == first.ProviderThreadID {
+			fail("expected new provider thread after %s change + restart", profile.RefreshFile)
+		}
+		_ = os.WriteFile(filepath.Join(workspaceDir, profile.RefreshFile), []byte("Keep replies brief and clear.\n"), 0o644)
+		restartFreshDB()
+		remembered := queryMCP("always-second", "")
+		if remembered.ProviderThreadID == refreshed.ProviderThreadID {
+			fail("expected new provider thread after second %s change + restart", profile.RefreshFile)
+		}
+
+	case "bcc":
+		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
+		first := runTurn("Please remind me to drink some water in five seconds.", true, false)
+		sawSteer := false
+		sawCmdApproval := false
+		for _, ev := range first.Events {
+			if ev.Type == "harness.turn.steer.accepted" {
+				sawSteer = true
+			}
+			if ev.Type == "approval.requested" && fmt.Sprint(ev.Payload["action"]) == profile.CommandApprovalAction {
+				sawCmdApproval = true
+			}
+		}
+		if !sawCmdApproval {
+			fail("expected %q approval in bcc scenario", profile.CommandApprovalAction)
+		}
+		if !first.Steered || !sawSteer {
+			fail("expected mid-turn steering accepted (steered=%v sawSteer=%v)", first.Steered, sawSteer)
+		}
+
+		rejectedOnce := false
+		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string {
+			if !rejectedOnce {
+				rejectedOnce = true
+				return "deny"
+			}
+			return "approve:once"
+		})
+		continued := runTurn("What reminder did I ask you to set? Please reply to me.", false, false)
+		if continued.ProviderThreadID != first.ProviderThreadID {
+			fail("expected same provider thread on continued turn: %s vs %s", continued.ProviderThreadID, first.ProviderThreadID)
+		}
+		sawRejected := false
+		for _, ev := range continued.Events {
+			if ev.Type == "approval.decided" && strings.HasPrefix(fmt.Sprint(ev.Payload["decision"]), "deny") {
+				sawRejected = true
+			}
+		}
+		if !sawRejected {
+			fail("expected rejected tool approval in continued turn")
+		}
+
+	case "full-access":
+		res := runTurn(
+			"I'm reading this chat on my phone and cannot view our workspace. "+
+				"Please save a short note about drinking enough water to full-access-note.txt in the workspace, "+
+				"then send me a message here with the filename and a one-sentence summary.",
+			false, false,
+		)
+		noteBytes, err := os.ReadFile(filepath.Join(workspaceDir, "full-access-note.txt"))
+		if err != nil || strings.TrimSpace(string(noteBytes)) == "" {
+			fail("expected non-empty full-access-note.txt: err=%v content=%q", err, string(noteBytes))
+		}
+		if len(res.Outbound) == 0 {
+			fail("expected outbound reply via bcc message send in full-access scenario")
+		}
+		if len(res.Prompts) > 0 {
+			fail("expected zero approval prompts in danger-full-access mode, got %d", len(res.Prompts))
+		}
+
+	case "recovery":
+		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
+		first := runTurn("Please remember that I prefer brief replies.", false, false)
+		oldPID := findSessionPID()
+		if oldPID == 0 {
+			fail("could not locate harness child process (match=%v envKey=%q)", profile.ProcessMatch, profile.ProcessEnvKey)
+		}
+		bcnacceptance.TerminatePID(oldPID)
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) && bcnacceptance.PIDAliveLinux(oldPID) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if bcnacceptance.PIDAliveLinux(oldPID) {
+			bcnacceptance.KillPID(oldPID)
+		}
+		recovered := runTurn("What reply style did I ask for? Please reply to me.", false, false)
+		if recovered.ProviderThreadID != first.ProviderThreadID {
+			fail("expected recovery to resume provider thread %q, got %q", first.ProviderThreadID, recovered.ProviderThreadID)
+		}
+		newPID := findSessionPID()
+		if newPID == 0 || newPID == oldPID {
+			fail("expected new harness child PID after recovery (old=%d new=%d)", oldPID, newPID)
+		}
+		runTurn("Tell me briefly what you can help me with.", false, true)
+
+	case "refresh":
+		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
+		first := runTurn("Please remember that I prefer brief replies.", false, false)
+		if err := os.WriteFile(filepath.Join(workspaceDir, profile.RefreshFile), []byte("Keep replies concise.\n"), 0o644); err != nil {
+			fail("update %s: %v", profile.RefreshFile, err)
+		}
+		time.Sleep(time.Duration(profile.RefreshWaitSeconds) * time.Second)
+		refreshed := runTurn("What reply style did I ask for? Please reply to me.", false, true)
+		if refreshed.ProviderThreadID == first.ProviderThreadID {
+			fail("expected fresh provider thread after %s update (still %q)", profile.RefreshFile, refreshed.ProviderThreadID)
+		}
+
+	case "background":
+		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			fail("listen ephemeral port: %v", err)
+		}
+		previewPort = ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+
+		filename := "preview-" + bcnacceptance.RandomHex(6) + ".txt"
+		expected := "BCN preview " + bcnacceptance.RandomHex(6) + "\n"
+		if err := os.WriteFile(filepath.Join(workspaceDir, filename), []byte(expected), 0o644); err != nil {
+			fail("write preview fixture: %v", err)
+		}
+
+		checkPreview := func() {
+			resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/%s", previewPort, filename))
+			if err != nil {
+				fail("GET preview failed: %v", err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != 200 || string(body) != expected {
+				fail("unexpected preview response: status=%d body=%q", resp.StatusCode, string(body))
+			}
+		}
+
+		first := runTurn(
+			fmt.Sprintf(
+				"Please start a local HTTP preview for the current folder. Run "+
+					"`python3 -m http.server %d --bind 127.0.0.1` %s "+
+					"Check that the preview responds, then use `bcc message send` to send its address to this conversation.",
+				previewPort, profile.BackgroundHint,
+			),
+			false, false,
+		)
+		if len(first.Outbound) == 0 {
+			fail("expected preview URL sent via bcc message send")
+		}
+		checkPreview()
+
+		// Sleep past idle_timeout=2s; hasBackgroundJob must keep the session alive.
+		time.Sleep(4 * time.Second)
+		checkPreview()
+
+		continued := runTurn(
+			"Is the preview still available? Please check it, keep the existing server running, "+
+				"and use `bcc message send` to send its address to this conversation.",
+			false, false,
+		)
+		if continued.ProviderThreadID != first.ProviderThreadID {
+			fail("expected background session preserved across idle timeout: %s vs %s", continued.ProviderThreadID, first.ProviderThreadID)
+		}
+		checkPreview()
+
+	default:
+		fail("unknown scenario %q", scenario)
+	}
+
+	if err := cleanup(); err != nil {
+		fatal("cleanup check failed: %v", err)
+	}
+	fmt.Printf("PASS: %s harness acceptance scenario %q succeeded\n", manifest.ID, scenario)
+}
+
+func fatal(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "ERROR: "+format+"\n", args...)
+	os.Exit(1)
+}

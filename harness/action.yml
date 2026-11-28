@@ -1,0 +1,42 @@
+name: 'Test Bazaar Compute Harness Plugin (Live E2E)'
+description: 'Run the shared Bazaar Compute 0.4 Harness live acceptance suite with configurable scenario skipping and exact KV prefix caching.'
+author: 'open-bazaar'
+branding:
+  icon: 'terminal'
+  color: 'purple'
+
+inputs:
+  plugin-dir:
+    description: 'Plugin repository root directory containing plugin.toml'
+    required: false
+    default: '.'
+  profile:
+    description: 'Path to acceptance profile JSON (defaults to <plugin-dir>/tests/acceptance.json if present)'
+    required: false
+    default: ''
+  scenario:
+    description: 'Acceptance scenario to run (mcp-once, mcp-session, mcp-always, bcc, full-access, recovery, refresh, background)'
+    required: true
+  skip-scenarios:
+    description: 'Comma-separated list of scenarios to skip (merged with profile skip_scenarios)'
+    required: false
+    default: ''
+  model:
+    description: 'Model ID routed through setup-ai-gateway (e.g. steps.gateway.outputs.model or an aliased model name)'
+    required: true
+  bcn-bin:
+    description: 'Explicit path to bcn binary (defaults to BCN_BIN or PATH)'
+    required: false
+    default: ''
+  artifacts-dir:
+    description: 'Directory where E2E logs, audit JSONL, and preheat evidence are written'
+    required: false
+    default: '.artifacts'
+  use-prefix-cache:
+    description: 'Enable exact llama.cpp KV prefix cache preheat via @actions/cache on Linux Docker runners'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'node24'
+  main: 'dist/index.mjs'

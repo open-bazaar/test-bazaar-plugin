@@ -1,0 +1,14 @@
+{
+  "name": "bcn-harness-acceptance-action",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.mjs --bundle --minify --platform=node --target=node24 --format=esm --outfile=dist/index.mjs --banner:js=\"import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);\""
+  },
+  "dependencies": {
+    "@actions/cache": "6.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

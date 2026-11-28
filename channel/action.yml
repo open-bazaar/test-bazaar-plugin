@@ -1,0 +1,96 @@
+name: 'Test Bazaar Compute Channel Plugin (Live E2E)'
+description: 'Run a Bazaar Compute 0.4 Channel plugin live E2E driver with shared bcn setup, canonical echo fixture harness, and scenario skipping.'
+author: 'open-bazaar'
+branding:
+  icon: 'message-square'
+  color: 'green'
+
+inputs:
+  plugin-dir:
+    description: 'Plugin repository root directory containing plugin.toml'
+    required: false
+    default: '.'
+  bcn-ref:
+    description: 'Git ref of github.com/yuchanns/bazaar-compute-node/cmd/bcn to install'
+    required: false
+    default: '0.4'
+  host-version:
+    description: 'HostVersion ldflag passed when building bcn from source'
+    required: false
+    default: '0.4.0-rc.1'
+  go-version:
+    description: 'Go toolchain version to install'
+    required: false
+    default: '1.27.x'
+  install-bcn:
+    description: 'Install bcn via go install before running E2E'
+    required: false
+    default: 'true'
+  driver-go-dir:
+    description: 'Go module directory inside the channel repo containing live E2E tests'
+    required: false
+    default: ''
+  driver-go-run:
+    description: 'Test regex passed to `go test -run` when driver-go-dir is set'
+    required: false
+    default: 'TestLive'
+  driver-cmd:
+    description: 'Optional custom bash command executing the channel E2E driver'
+    required: false
+    default: ''
+  skip-scenarios:
+    description: 'Comma-separated list of channel scenarios to skip (exposed as BCN_SKIP_SCENARIOS)'
+    required: false
+    default: ''
+  artifacts-dir:
+    description: 'Directory where E2E logs and audit JSONL files are stored'
+    required: false
+    default: '.artifacts/e2e'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Install bcn
+      if: ${{ inputs.install-bcn == 'true' }}
+      shell: bash
+      env:
+        GOPRIVATE: github.com/yuchanns/bazaar-compute-node
+        BCN_REF: ${{ inputs.bcn-ref }}
+        BCN_HOST_VERSION: ${{ inputs.host-version }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/bin"
+        GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" "github.com/yuchanns/bazaar-compute-node/cmd/bcn@${BCN_REF}"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/bin/bcn" --version
+
+    - name: Run Channel Acceptance Driver
+      shell: bash
+      env:
+        PLUGIN_DIR: ${{ inputs.plugin-dir }}
+        DRIVER_GO_DIR: ${{ inputs.driver-go-dir }}
+        DRIVER_GO_RUN: ${{ inputs.driver-go-run }}
+        DRIVER_CMD: ${{ inputs.driver-cmd }}
+        SKIP_SCENARIOS: ${{ inputs.skip-scenarios }}
+        ARTIFACTS_DIR: ${{ inputs.artifacts-dir }}
+      run: |
+        abs_plugin_dir="$(cd "$PLUGIN_DIR" && pwd)"
+        abs_artifacts="$(mkdir -p "$ARTIFACTS_DIR" && cd "$ARTIFACTS_DIR" && pwd)"
+        action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd)"
+        args=(
+          --plugin-dir "$abs_plugin_dir"
+          --repo-root "$action_root"
+          --artifacts "$abs_artifacts"
+          --skip-scenarios "$SKIP_SCENARIOS"
+        )
+        if [[ -n "$DRIVER_CMD" ]]; then
+          args+=(--driver-cmd "$DRIVER_CMD")
+        elif [[ -n "$DRIVER_GO_DIR" ]]; then
+          args+=(--driver-go-dir "$DRIVER_GO_DIR" --driver-go-run "$DRIVER_GO_RUN")
+        fi
+        (cd "$action_root" && go run ./cmd/bcn-channel-acceptance "${args[@]}")

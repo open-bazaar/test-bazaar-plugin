@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Vet & Test Go packages
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
+          go build ./...
+
+      - name: Verify harness bundle & scripts syntax
+        run: |
+          node --check harness/src/index.mjs
+          node --check harness/dist/index.mjs
+          node --check harness/scripts/gateway_preheat.mjs
+          python3 -m py_compile harness/scripts/gateway_acceptance.py harness/scripts/gateway_resources.py
