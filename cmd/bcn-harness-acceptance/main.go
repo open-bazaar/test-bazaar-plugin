@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
@@ -296,13 +299,17 @@ func main() {
 		fatal("expected available=true in bcn agent inspect:\n%s", inspOut)
 	}
 
+	var nodeMu sync.Mutex
 	var activeNode *bcnacceptance.RunningBCN
 	nodeRunIdx := 0
 	var previewPort int
 
 	startNode := func() *bcnacceptance.RunningBCN {
+		nodeMu.Lock()
 		nodeRunIdx++
-		logPath := filepath.Join(artDir, fmt.Sprintf("node-%d.log", nodeRunIdx))
+		runIdx := nodeRunIdx
+		nodeMu.Unlock()
+		logPath := filepath.Join(artDir, fmt.Sprintf("node-%d.log", runIdx))
 		n, err := bcnacceptance.StartBCNNode(bcnBin, homeDir, nodeEnv, logPath)
 		if err != nil {
 			fatal("start bcn: %v", err)
@@ -313,17 +320,22 @@ func main() {
 			_ = n.Stop()
 			fatal("wait channel.connected: %v\nlog:\n%s", err, n.LogText())
 		}
+		nodeMu.Lock()
 		activeNode = n
+		nodeMu.Unlock()
 		return n
 	}
 
 	stopAndVerifyClean := func() error {
-		if activeNode == nil {
-			return nil
-		}
+		nodeMu.Lock()
 		n := activeNode
 		activeNode = nil
-		n.DumpEventsToFile(filepath.Join(artDir, fmt.Sprintf("audit-%d.jsonl", nodeRunIdx)))
+		runIdx := nodeRunIdx
+		nodeMu.Unlock()
+		if n == nil {
+			return nil
+		}
+		n.DumpEventsToFile(filepath.Join(artDir, fmt.Sprintf("audit-%d.jsonl", runIdx)))
 		children := bcnacceptance.LinuxDescendants(n.PID())
 		if err := n.Stop(); err != nil {
 			fmt.Printf("note: node stop returned: %v\n", err)
@@ -378,6 +390,15 @@ func main() {
 		fatal(format, args...)
 	}
 
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-sigCh
+		fmt.Printf("[%s] received signal %v; dumping audit events and stopping node\n", time.Now().Format(time.RFC3339), sig)
+		_ = cleanup()
+		os.Exit(130)
+	}()
+
 	startNode()
 
 	reports, err := activeNode.InspectHarnesses(agentID)
@@ -427,6 +448,7 @@ func main() {
 		}()
 
 		steered := false
+		loggedSeq := afterSeq
 		var terminal bcnacceptance.AuditEvent
 		for {
 			if exited, exitErr := activeNode.Exited(); exited {
@@ -435,6 +457,15 @@ func main() {
 			evs, err := activeNode.EventsSince(afterSeq)
 			if err == nil {
 				for _, ev := range evs {
+					if ev.Seq > loggedSeq {
+						loggedSeq = ev.Seq
+						switch ev.Type {
+						case "harness.turn_started", "harness.tool_started", "harness.tool_completed", "harness.turn.steer.accepted",
+							"approval.requested", "approval.decided", "harness.session_expired",
+							"harness.turn_completed", "harness.turn_failed", "harness.turn_cancelled":
+							fmt.Printf("[%s] event seq=%d type=%s payload=%v\n", time.Now().Format(time.RFC3339), ev.Seq, ev.Type, ev.Payload)
+						}
+					}
 					if steer && !steered && (ev.Type == "harness.content_delta" || ev.Type == "harness.tool_started") {
 						chSrv.PushDM("steer-"+bcnacceptance.RandomHex(4), profile.SteerInput)
 						steered = true
@@ -662,6 +693,7 @@ func main() {
 		if oldPID == 0 {
 			fail("could not locate harness child process (match=%v envKey=%q)", profile.ProcessMatch, profile.ProcessEnvKey)
 		}
+		afterKillSeq := activeNode.LastEventSeq()
 		bcnacceptance.TerminatePID(oldPID)
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) && bcnacceptance.PIDAliveLinux(oldPID) {
@@ -669,6 +701,24 @@ func main() {
 		}
 		if bcnacceptance.PIDAliveLinux(oldPID) {
 			bcnacceptance.KillPID(oldPID)
+		}
+		expiredDeadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(expiredDeadline) {
+			evs, err := activeNode.EventsSince(afterKillSeq)
+			if err == nil {
+				found := false
+				for _, ev := range evs {
+					if ev.Type == "harness.session_expired" && fmt.Sprint(ev.Payload["sessionId"]) == first.SessionID {
+						found = true
+						break
+					}
+				}
+				if found {
+					time.Sleep(250 * time.Millisecond)
+					break
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
 		recovered := runTurn("What reply style did I ask for? Please reply to me.", false, false)
 		if recovered.ProviderThreadID != first.ProviderThreadID {
