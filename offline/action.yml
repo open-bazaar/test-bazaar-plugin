@@ -77,6 +77,9 @@ runs:
         EXTRA_DIR: ${{ inputs.extra-test-dir }}
         EXTRA_RUN: ${{ inputs.extra-test-run }}
       run: |
+        action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd)"
+        export BCN_FIXTURE_CHANNEL_DIR="$action_root/fixtures/channel"
+        export BCN_FIXTURE_HARNESS_DIR="$action_root/fixtures/harness"
         cd "$EXTRA_DIR"
         go vet ./...
         go test -v -timeout 5m -count=1 -run "$EXTRA_RUN" ./...

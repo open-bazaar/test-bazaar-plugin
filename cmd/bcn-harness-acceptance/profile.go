@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
@@ -126,58 +125,5 @@ func (p HarnessProfile) skipSet(extraCSV string) map[string]bool {
 }
 
 func writeNodeConfig(homeDir, agentID, pluginID, channelURL, sandbox string, idleTimeout int, opts map[string]any) error {
-	var hOpts strings.Builder
-	keys := make([]string, 0, len(opts))
-	for k := range opts {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v := opts[k]
-		if v == nil {
-			continue
-		}
-		switch tv := v.(type) {
-		case string:
-			if tv != "" {
-				fmt.Fprintf(&hOpts, "%s = %q\n", k, tv)
-			}
-		case bool:
-			fmt.Fprintf(&hOpts, "%s = %t\n", k, tv)
-		case float64:
-			if tv == float64(int64(tv)) {
-				fmt.Fprintf(&hOpts, "%s = %d\n", k, int64(tv))
-			} else {
-				fmt.Fprintf(&hOpts, "%s = %g\n", k, tv)
-			}
-		case int:
-			fmt.Fprintf(&hOpts, "%s = %d\n", k, tv)
-		default:
-			fmt.Fprintf(&hOpts, "%s = %q\n", k, fmt.Sprint(tv))
-		}
-	}
-	cfg := fmt.Sprintf(`version = 1
-revision = 1
-
-[[agents]]
-id = %q
-name = "Assistant"
-mode = "session"
-sandbox = %q
-idle_timeout = %d
-
-[[agents.channels]]
-id = "channel-e2e-1"
-plugin = "channel-e2e"
-
-[agents.channels.options]
-baseUrl = %q
-
-[[agents.harnesses]]
-id = "%s-1"
-plugin = %q
-
-[agents.harnesses.options]
-%s`, agentID, sandbox, idleTimeout, channelURL, pluginID, pluginID, hOpts.String())
-	return os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte(cfg), 0o600)
+	return bcnacceptance.WriteHarnessNodeConfig(homeDir, agentID, pluginID, channelURL, sandbox, idleTimeout, opts)
 }
