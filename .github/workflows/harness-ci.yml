@@ -199,8 +199,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" "github.com/yuchanns/bazaar-compute-node/cmd/bcn@${BCN_REF}"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/bin/bcn" --version
+          sudo install -m 0755 "$RUNNER_TEMP/bin/bcn" /usr/local/bin/bcn
+          rm -f "$RUNNER_TEMP/bin/bcn"
+          which bcn
+          bcn --version
 
       - name: Preheat Prefix Cache Proxy Image
         if: ${{ inputs.use-prefix-cache }}
