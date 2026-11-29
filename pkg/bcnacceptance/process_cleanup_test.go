@@ -456,7 +456,8 @@ func TestHostProcessTreeCleanup(t *testing.T) {
 					fmt.Sprint(ev.Payload["ending"]) == tc.ending
 			})
 			if err != nil {
-				t.Fatalf("wait harness.source.closed: %v\nlog:\n%s", err, node.LogText())
+				evs, _ := node.EventsSinceAll(afterSeq)
+				t.Fatalf("wait harness.source.closed: %v\nevents since %d: %+v\nlog:\n%s", err, afterSeq, evs, node.LogText())
 			}
 			if _, err := node.WaitEvent(30*time.Second, afterSeq, func(ev AuditEvent) bool {
 				return ev.Type == "harness.turn_completed"
