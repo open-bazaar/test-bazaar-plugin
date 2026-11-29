@@ -299,7 +299,11 @@ local function startTurn(sessionId, input)
       task.wakeup(closeDone, waitErr)
     end)
     task.wait(waitStarted)
-    task.interrupt(closeTok, "cancelled")
+    -- Yield once so the closer coroutine has entered task.wait(closeTok) before interrupting it.
+    task.yield()
+    while not task.interrupt(closeTok, "cancelled") do
+      task.yield()
+    end
     local cancelErr = task.wait(closeDone)
     closeCancelled = type(cancelErr) == "string" and cancelErr:find("cancelled", 1, true) ~= nil
   end
