@@ -37,7 +37,7 @@ on:
         description: 'HostVersion ldflag passed when building bcn'
         required: false
         type: string
-        default: '0.4.0-rc.1'
+        default: '0.4.0'
       extra-test-cmd:
         description: 'Optional custom bash command for additional real non-mock plugin checks'
         required: false

@@ -27,7 +27,7 @@ on:
         description: 'HostVersion ldflag passed when building bcn'
         required: false
         type: string
-        default: '0.4.0-rc.1'
+        default: '0.4.0'
       driver-go-dir:
         description: 'Go module directory containing live Channel E2E tests'
         required: false
