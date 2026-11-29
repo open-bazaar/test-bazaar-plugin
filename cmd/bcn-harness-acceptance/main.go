@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -469,8 +470,12 @@ func main() {
 	var sourceStderrLines []string
 	claudeStartupInterrupted := false
 
-	// runTurn waits for turn completion with NO arbitrary per-turn timeout (strict 0.3 parity).
-	// It exits immediately if the bcn daemon exits unexpectedly.
+	inboxMsgIDRe := regexp.MustCompile(`(?:first|latest) msg=([a-f0-9-]+)`)
+
+	// runTurn waits for turn completion with NO arbitrary per-turn timeout (strict 0.3 parity:
+	// contrib-codex/tests/bcc_application.py:330-462). It tracks canonicalMsgID -> requestedTurnID
+	// -> entered so late events from a prior overlapping turn (e.g. during refresh with
+	// stopAtStarted=true) are never mistaken for the new turn's terminal event.
 	runTurn := func(body string, steer bool, stopAtStarted bool) turnResult {
 		afterSeq := activeNode.LastEventSeq()
 		outIdx := chSrv.OutboundCount()
@@ -497,6 +502,10 @@ func main() {
 
 		steered := false
 		loggedSeq := afterSeq
+		seenReceivedForMsg := false
+		canonicalMsgID := ""
+		requestedTurnID := ""
+		entered := false
 		var terminal bcnacceptance.AuditEvent
 		for {
 			if exited, exitErr := activeNode.Exited(); exited {
@@ -508,10 +517,51 @@ func main() {
 					if ev.Seq > loggedSeq {
 						loggedSeq = ev.Seq
 						switch ev.Type {
-						case "harness.turn_started", "harness.tool_started", "harness.tool_completed", "harness.turn.steer.accepted",
+						case "harness.turn.requested", "harness.turn_started", "harness.tool_started", "harness.tool_completed", "harness.turn.steer.accepted",
 							"approval.requested", "approval.decided", "harness.session_expired", "harness.session.failed",
 							"harness.turn_completed", "harness.turn_failed", "harness.turn_cancelled":
 							fmt.Printf("[%s] event seq=%d type=%s payload=%v\n", time.Now().Format(time.RFC3339), ev.Seq, ev.Type, ev.Payload)
+						}
+						if ev.Type == "harness.compaction_started" {
+							fail("context compaction entered unexpectedly during scenario %q: %+v", scenario, ev.Payload)
+						}
+						if ev.Type == "channel.received" && fmt.Sprint(ev.Payload["providerMsgId"]) == msgID {
+							seenReceivedForMsg = true
+							if id := fmt.Sprint(ev.Payload["id"]); id != "" && id != "<nil>" {
+								canonicalMsgID = id
+							}
+						}
+						if ev.Type == "channel.inbound.persisted" && canonicalMsgID == "" {
+							pmsg := fmt.Sprint(ev.Payload["providerMsgId"])
+							if pmsg == msgID || (seenReceivedForMsg && (pmsg == "" || pmsg == "<nil>")) {
+								if id := fmt.Sprint(ev.Payload["messageId"]); id != "" && id != "<nil>" {
+									canonicalMsgID = id
+								}
+							}
+						}
+						if ev.Type == "harness.turn.requested" && canonicalMsgID != "" && requestedTurnID == "" {
+							tid := fmt.Sprint(ev.Payload["turnId"])
+							inText := fmt.Sprint(ev.Payload["inputText"])
+							matched := tid == "turn-"+canonicalMsgID
+							if !matched && len(canonicalMsgID) >= 8 && inText != "" && inText != "<nil>" {
+								prefix := canonicalMsgID[:8]
+								for _, m := range inboxMsgIDRe.FindAllStringSubmatch(inText, -1) {
+									if len(m) >= 2 && (m[1] == canonicalMsgID || strings.HasPrefix(m[1], prefix)) {
+										matched = true
+										break
+									}
+								}
+							}
+							if matched {
+								requestedTurnID = tid
+							}
+						}
+						if ev.Type == "harness.turn.steer.accepted" && canonicalMsgID != "" {
+							entered = true
+						}
+						if requestedTurnID != "" && fmt.Sprint(ev.Payload["turnId"]) == requestedTurnID &&
+							strings.HasPrefix(ev.Type, "harness.") && ev.Type != "harness.turn.requested" {
+							entered = true
 						}
 						if ev.Type == "harness.source.stderr" {
 							data := fmt.Sprint(ev.Payload["data"])
@@ -535,15 +585,15 @@ func main() {
 							startupFailures = append(startupFailures, ev)
 						}
 					}
-					if steer && !steered && (ev.Type == "harness.content_delta" || ev.Type == "harness.tool_started") {
+					if entered && steer && !steered && (ev.Type == "harness.content_delta" || ev.Type == "harness.tool_started") {
 						chSrv.PushDM("steer-"+bcnacceptance.RandomHex(4), profile.SteerInput)
 						steered = true
 					}
-					if stopAtStarted && ev.Type == "harness.turn_started" {
+					if entered && stopAtStarted && ev.Type == "harness.turn_started" {
 						terminal = ev
 						break
 					}
-					if ev.Type == "harness.turn_completed" || ev.Type == "harness.turn_failed" || ev.Type == "harness.turn_cancelled" {
+					if entered && (ev.Type == "harness.turn_completed" || ev.Type == "harness.turn_failed" || ev.Type == "harness.turn_cancelled") {
 						terminal = ev
 						break
 					}
@@ -554,8 +604,12 @@ func main() {
 			}
 			time.Sleep(300 * time.Millisecond)
 		}
-		if !stopAtStarted && terminal.Type != "harness.turn_completed" {
-			fail("expected harness.turn_completed, got %s: %+v\nlog:\n%s", terminal.Type, terminal.Payload, activeNode.LogText())
+		wantType := "harness.turn_completed"
+		if stopAtStarted {
+			wantType = "harness.turn_started"
+		}
+		if terminal.Type != wantType {
+			fail("expected %s, got %s: %+v\nlog:\n%s", wantType, terminal.Type, terminal.Payload, activeNode.LogText())
 		}
 		allEvs, _ := activeNode.EventsSinceAll(0)
 		turnEvs, _ := activeNode.EventsSinceAll(afterSeq)

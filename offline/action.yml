@@ -59,7 +59,7 @@ runs:
         case "$(uname -s)" in
           MINGW*|MSYS*|CYGWIN*) exe_ext=".exe" ;;
         esac
-        (cd "$RUNNER_TEMP/bcn-src" && go build -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" -o "$RUNNER_TEMP/bin/bcn${exe_ext}" ./cmd/bcn)
+        (cd "$RUNNER_TEMP/bcn-src" && go build -ldflags "-X main.HostVersion=${BCN_HOST_VERSION} -X github.com/yuchanns/bazaar-compute-node.Version=${BCN_HOST_VERSION}" -o "$RUNNER_TEMP/bin/bcn${exe_ext}" ./cmd/bcn)
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/bin/bcn${exe_ext}" --version
 

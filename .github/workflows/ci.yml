@@ -32,11 +32,34 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Vet & Test Go packages
+      - name: Install bcn for 3-OS process cleanup E2E
+        env:
+          GOPRIVATE: github.com/yuchanns/bazaar-compute-node
+          BCN_REF: fix/harness-bcc-exec-override
+          BCN_HOST_VERSION: '0.4.0'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          rm -rf "$RUNNER_TEMP/bcn-src"
+          mkdir -p "$RUNNER_TEMP/bcn-src"
+          git -C "$RUNNER_TEMP/bcn-src" init -q
+          git -C "$RUNNER_TEMP/bcn-src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
+          git -C "$RUNNER_TEMP/bcn-src" fetch --depth 1 origin "$BCN_REF"
+          git -C "$RUNNER_TEMP/bcn-src" checkout -q FETCH_HEAD
+          exe_ext=""
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) exe_ext=".exe" ;;
+          esac
+          (cd "$RUNNER_TEMP/bcn-src" && go build -ldflags "-X main.HostVersion=${BCN_HOST_VERSION} -X github.com/yuchanns/bazaar-compute-node.Version=${BCN_HOST_VERSION}" -o "$RUNNER_TEMP/bin/bcn${exe_ext}" ./cmd/bcn)
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/bcn${exe_ext}" --version
+
+      - name: Vet, Build & Run 3-OS Real Process Cleanup E2E
+        env:
+          BCN_REQUIRE_PROCESS_CLEANUP: '1'
         run: |
           go vet ./...
-          go test -v -count=1 ./...
           go build ./...
+          go test -v -count=1 -timeout 5m ./pkg/bcnacceptance
 
       - name: Verify harness bundle & scripts syntax
         run: |

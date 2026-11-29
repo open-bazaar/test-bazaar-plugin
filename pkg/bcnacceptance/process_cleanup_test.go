@@ -77,6 +77,11 @@ func main() {
 		os.Exit(2)
 	}
 	emit(map[string]any{"method": "test/root-ready", "pid": os.Getpid()})
+	if len(os.Args) >= 3 && os.Args[2] == "hold" {
+		// Hold mode simulates a slow/hung CLI that does not exit immediately on stdin EOF,
+		// so the cancel outcome exercises host cancellation + process-tree termination.
+		select {}
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	if sc.Scan() {
 		os.Exit(7)
@@ -143,6 +148,7 @@ additional_properties = false
 const procCleanupHarnessLua = `local process = require("bazaar.process")
 local json = require("bazaar.json")
 local time = require("bazaar.time")
+local task = require("bazaar.task")
 local audit = require("bazaar.audit")
 
 local sessions = {}
@@ -201,9 +207,13 @@ local function startTurn(sessionId, input)
   local sourceId = "src-" .. tostring(sourceSeq) .. "-" .. descendant .. "-" .. ending
   local seq = 0
 
+  local spawnArgs = { descendant }
+  if ending == "cancel" then
+    spawnArgs[#spawnArgs + 1] = "hold"
+  end
   local proc = process.spawn({
     command = "proctree-helper",
-    args = { descendant },
+    args = spawnArgs,
     cwd = sess.workspace,
   })
   local leafPid = 0
@@ -238,6 +248,7 @@ local function startTurn(sessionId, input)
   end
 
   local exitCode = nil
+  local closeCancelled = false
   if ending == "exit" then
     local msg = json.encode({ method = "test/exit" })
     seq = seq + 1
@@ -250,17 +261,47 @@ local function startTurn(sessionId, input)
       occurred_at_ms = time.nowMs(),
     }, { level = "info", context = { session_id = sessionId, turn_id = turnId } })
     proc:writeStdin(msg .. "\n")
-    local wres = proc:wait(10000)
+    local wres = proc:wait()
     exitCode = type(wres) == "table" and wres.code or 0
-  else
+  elseif ending == "stop" then
+    -- Graceful stop (0.3 timeout=30): close stdin and wait for root to exit cleanly without
+    -- immediately killing; host wait cleanup still reaps all tracked descendants.
     pcall(function() proc:closeStdin() end)
-    if ending == "zero" then
-      pcall(function() proc:kill() end)
-    else
-      pcall(function() proc:kill() end)
-    end
-    local wres = proc:wait(10000)
+    local wres = proc:wait()
+    exitCode = type(wres) == "table" and wres.code or 0
+  elseif ending == "zero" then
+    -- Zero-budget stop (0.3 timeout=0): immediately kill process tree and reap.
+    pcall(function() proc:closeStdin() end)
+    pcall(function() proc:kill() end)
+    local wres = proc:wait()
     exitCode = type(wres) == "table" and wres.code or -1
+  elseif ending == "cancel" then
+    -- Cancelled close (0.3 test_process_cleanup.py:157-161): start a graceful close wait,
+    -- cancel the waiting closer coroutine mid-flight, and verify <close>/shielded cleanup
+    -- still terminates the process tree + tracked descendants and emits source.closed.
+    local closeTok = {}
+    local closeDone = {}
+    local waitStarted = {}
+    task.fork(function()
+      local waitErr = nil
+      local function runClose()
+        local p <close> = proc
+        pcall(function() p:closeStdin() end)
+        task.wakeup(waitStarted, true)
+        task.wait(closeTok)
+      end
+      local ok, err = pcall(runClose)
+      if not ok then
+        waitErr = tostring(err)
+      end
+      local wres = proc:wait()
+      exitCode = type(wres) == "table" and wres.code or -1
+      task.wakeup(closeDone, waitErr)
+    end)
+    task.wait(waitStarted)
+    task.interrupt(closeTok, "cancelled")
+    local cancelErr = task.wait(closeDone)
+    closeCancelled = type(cancelErr) == "string" and cancelErr:find("cancelled", 1, true) ~= nil
   end
 
   pcall(audit.emit, "harness.source.closed", {
@@ -271,6 +312,7 @@ local function startTurn(sessionId, input)
     leaf_pid = leafPid,
     descendant = descendant,
     ending = ending,
+    cancelled = closeCancelled,
   }, { level = "info", context = { session_id = sessionId } })
 
   sess.emit({ type = "turn_completed", sessionId = sessionId, turnId = turnId })
@@ -378,7 +420,7 @@ func TestHostProcessTreeCleanup(t *testing.T) {
 	}
 	var cases []testCase
 	for _, desc := range []string{"child", "grandchild", "detached"} {
-		for _, ending := range []string{"exit", "stop", "zero"} {
+		for _, ending := range []string{"exit", "stop", "zero", "cancel"} {
 			// Match 0.3 test_process_cleanup.py:29: once the root exits on Unix, a descendant
 			// in its own session is neither in the root's process group nor tree; Windows Job
 			// Objects still own it.
@@ -443,6 +485,14 @@ func TestHostProcessTreeCleanup(t *testing.T) {
 			if tc.ending == "exit" {
 				if rc, _ := closedEv.Payload["returncode"].(float64); rc != 7 {
 					t.Fatalf("expected returncode=7 on exit case, got %v", closedEv.Payload["returncode"])
+				}
+			} else if tc.ending == "stop" {
+				if rc, _ := closedEv.Payload["returncode"].(float64); rc != 0 {
+					t.Fatalf("expected returncode=0 on graceful stop case, got %v", closedEv.Payload["returncode"])
+				}
+			} else if tc.ending == "cancel" {
+				if cancelled, _ := closedEv.Payload["cancelled"].(bool); !cancelled {
+					t.Fatalf("expected cancelled=true on cancel case, got %+v", closedEv.Payload)
 				}
 			}
 			t.Logf("verified %s/%s: leaf_pid=%d cleaned up cleanly (seq=%v)", tc.descendant, tc.ending, leafPID, closedEv.Payload["sequence"])
