@@ -10,4 +10,5 @@ main = "index.lua"
 capabilities = ["inspect"]
 
 [permissions]
-exec = ["bcn"]
+exec = ["bcc"]
+env = true
