@@ -57,7 +57,7 @@ exec = ["demo"]
 func TestFilterScenarios(t *testing.T) {
 	skip := ParseCSVSet("mcp-session, mcp-always\n")
 	got := FilterScenarios(AllHarnessScenarios, skip)
-	want := []string{"mcp-once", "bcc", "full-access", "recovery", "refresh", "background"}
+	want := []string{"mcp-once", "bcc", "full-access", "recovery", "refresh", "background", "startup-recovery"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("FilterScenarios = %v, want %v", got, want)
 	}

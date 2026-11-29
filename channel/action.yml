@@ -1,5 +1,5 @@
 name: 'Test Bazaar Compute Channel Plugin (Live E2E)'
-description: 'Run a Bazaar Compute 0.4 Channel plugin live E2E driver with shared bcn setup, canonical echo fixture harness, and scenario skipping.'
+description: 'Run a Bazaar Compute 0.4 Channel plugin live E2E driver with shared bcn setup and canonical echo fixture harness.'
 author: 'open-bazaar'
 branding:
   icon: 'message-square'
@@ -11,7 +11,7 @@ inputs:
     required: false
     default: '.'
   bcn-ref:
-    description: 'Git ref of github.com/yuchanns/bazaar-compute-node/cmd/bcn to install'
+    description: 'Git ref of github.com/yuchanns/bazaar-compute-node to build'
     required: false
     default: '0.4'
   host-version:
@@ -23,7 +23,7 @@ inputs:
     required: false
     default: '1.27.x'
   install-bcn:
-    description: 'Install bcn via go install before running E2E'
+    description: 'Build and install bcn from source before running E2E'
     required: false
     default: 'true'
   driver-go-dir:
@@ -36,10 +36,6 @@ inputs:
     default: 'TestLive'
   driver-cmd:
     description: 'Optional custom bash command executing the channel E2E driver'
-    required: false
-    default: ''
-  skip-scenarios:
-    description: 'Comma-separated list of channel scenarios to skip (exposed as BCN_SKIP_SCENARIOS)'
     required: false
     default: ''
   artifacts-dir:
@@ -65,9 +61,19 @@ runs:
         BCN_HOST_VERSION: ${{ inputs.host-version }}
       run: |
         mkdir -p "$RUNNER_TEMP/bin"
-        GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" "github.com/yuchanns/bazaar-compute-node/cmd/bcn@${BCN_REF}"
+        rm -rf "$RUNNER_TEMP/bcn-src"
+        mkdir -p "$RUNNER_TEMP/bcn-src"
+        git -C "$RUNNER_TEMP/bcn-src" init -q
+        git -C "$RUNNER_TEMP/bcn-src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
+        git -C "$RUNNER_TEMP/bcn-src" fetch --depth 1 origin "$BCN_REF"
+        git -C "$RUNNER_TEMP/bcn-src" checkout -q FETCH_HEAD
+        exe_ext=""
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*) exe_ext=".exe" ;;
+        esac
+        (cd "$RUNNER_TEMP/bcn-src" && go build -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" -o "$RUNNER_TEMP/bin/bcn${exe_ext}" ./cmd/bcn)
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-        "$RUNNER_TEMP/bin/bcn" --version
+        "$RUNNER_TEMP/bin/bcn${exe_ext}" --version
 
     - name: Run Channel Acceptance Driver
       shell: bash
@@ -76,7 +82,6 @@ runs:
         DRIVER_GO_DIR: ${{ inputs.driver-go-dir }}
         DRIVER_GO_RUN: ${{ inputs.driver-go-run }}
         DRIVER_CMD: ${{ inputs.driver-cmd }}
-        SKIP_SCENARIOS: ${{ inputs.skip-scenarios }}
         ARTIFACTS_DIR: ${{ inputs.artifacts-dir }}
       run: |
         abs_plugin_dir="$(cd "$PLUGIN_DIR" && pwd)"
@@ -86,7 +91,6 @@ runs:
           --plugin-dir "$abs_plugin_dir"
           --repo-root "$action_root"
           --artifacts "$abs_artifacts"
-          --skip-scenarios "$SKIP_SCENARIOS"
         )
         if [[ -n "$DRIVER_CMD" ]]; then
           args+=(--driver-cmd "$DRIVER_CMD")

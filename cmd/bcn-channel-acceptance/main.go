@@ -18,7 +18,6 @@ func main() {
 	driverCmdFlag := flag.String("driver-cmd", "", "Shell command executing the channel's live E2E driver")
 	driverGoDirFlag := flag.String("driver-go-dir", "", "Go module directory containing live E2E tests (runs `go test -v -count=1 -run <pattern> ./...`)")
 	driverGoRunFlag := flag.String("driver-go-run", "TestLive", "Test regex passed to `go test -run` when --driver-go-dir is set")
-	skipFlag := flag.String("skip-scenarios", os.Getenv("BCN_SKIP_SCENARIOS"), "CSV list of channel scenarios to skip")
 	artifactsFlag := flag.String("artifacts", os.Getenv("BCN_E2E_ARTIFACTS"), "Artifacts directory")
 	flag.Parse()
 
@@ -63,7 +62,6 @@ func main() {
 		"BCN_CHANNEL_PLUGIN_DIR="+absPluginDir,
 		"BCN_CHANNEL_PLUGIN_ID="+manifest.ID,
 		"BCN_FIXTURE_HARNESS_DIR="+fixtureHarnessDir,
-		"BCN_SKIP_SCENARIOS="+strings.TrimSpace(*skipFlag),
 		"BCN_E2E_ARTIFACTS="+artDir,
 	)
 

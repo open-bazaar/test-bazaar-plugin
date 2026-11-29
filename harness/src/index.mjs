@@ -17,7 +17,6 @@ function input(name, fallback = '') {
 const pluginDir = path.resolve(input('plugin-dir', '.'));
 const profile = input('profile', '');
 const scenario = input('scenario', '');
-const skipScenarios = input('skip-scenarios', '');
 const model = input('model', '');
 const bcnBin = input('bcn-bin', '');
 const artifactsRoot = path.resolve(input('artifacts-dir', '.artifacts'));
@@ -59,7 +58,6 @@ const runnerArgs = [
   '--repo-root', actionRoot,
 ];
 if (profile) runnerArgs.push('--profile', profile);
-if (skipScenarios) runnerArgs.push('--skip-scenarios', skipScenarios);
 if (bcnBin) runnerArgs.push('--bcn-bin', bcnBin);
 
 async function cleanupBin() {

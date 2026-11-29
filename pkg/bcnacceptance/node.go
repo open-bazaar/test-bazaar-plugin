@@ -18,14 +18,20 @@ import (
 
 // AuditEvent mirrors a single event returned by BCN admin IPC events.since.
 type AuditEvent struct {
-	Seq       int64          `json:"seq"`
-	RunID     string         `json:"runId"`
-	Type      string         `json:"type"`
-	AgentID   string         `json:"agentId"`
-	ActorID   string         `json:"actorId"`
-	PluginID  string         `json:"pluginId"`
-	Payload   map[string]any `json:"payload"`
-	CreatedAt int64          `json:"createdAt"`
+	ID           string         `json:"id,omitempty"`
+	Seq          int64          `json:"seq"`
+	RunID        string         `json:"runId"`
+	Type         string         `json:"type"`
+	Level        string         `json:"level,omitempty"`
+	AgentID      string         `json:"agentId"`
+	ActorID      string         `json:"actorId"`
+	PluginID     string         `json:"pluginId"`
+	OccurredAtMs int64          `json:"occurredAtMs,omitempty"`
+	MonotonicNs  int64          `json:"monotonicNs,omitempty"`
+	Context      map[string]any `json:"context,omitempty"`
+	Payload      map[string]any `json:"payload"`
+	Error        map[string]any `json:"error,omitempty"`
+	CreatedAt    int64          `json:"createdAt"`
 }
 
 // ReviewConversation mirrors a pending conversation returned by reviews.list.
@@ -57,8 +63,12 @@ type InspectReport struct {
 			Name string `json:"name"`
 		} `json:"skills"`
 		MCPServers []struct {
-			Name  string `json:"name"`
-			Tools []struct {
+			Name       string `json:"name"`
+			Connection string `json:"connection,omitempty"`
+			Auth       string `json:"auth,omitempty"`
+			Status     string `json:"status,omitempty"`
+			Error      string `json:"error,omitempty"`
+			Tools      []struct {
 				Name string `json:"name"`
 			} `json:"tools"`
 		} `json:"mcpServers"`
@@ -77,6 +87,13 @@ type RunningBCN struct {
 	exited  bool
 	exitErr error
 	stopped bool
+
+	recMu       sync.Mutex
+	recEvents   []AuditEvent
+	recCursor   int64
+	recStopCh   chan struct{}
+	recStopOnce sync.Once
+	recDone     chan struct{}
 }
 
 // StartBCNNode launches `bcn --home <homeDir> run` and waits until admin IPC is ready.
@@ -98,11 +115,13 @@ func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath st
 		return nil, fmt.Errorf("start bcn run: %w", err)
 	}
 	node := &RunningBCN{
-		homeDir: homeDir,
-		logPath: logPath,
-		cmd:     cmd,
-		logFile: lf,
-		done:    make(chan error, 1),
+		homeDir:   homeDir,
+		logPath:   logPath,
+		cmd:       cmd,
+		logFile:   lf,
+		done:      make(chan error, 1),
+		recStopCh: make(chan struct{}),
+		recDone:   make(chan struct{}),
 	}
 	go func() {
 		err := cmd.Wait()
@@ -123,11 +142,13 @@ func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath st
 		raw, _ := os.ReadFile(logPath)
 		if bytes.Contains(raw, []byte("bcn ready")) {
 			if _, statErr := os.Stat(adminFile); statErr == nil {
+				node.startEventRecorder()
 				return node, nil
 			}
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+	close(node.recDone)
 	_ = node.Stop()
 	raw, _ := os.ReadFile(logPath)
 	return nil, fmt.Errorf("timed out waiting for bcn ready:\n%s", string(raw))
@@ -148,8 +169,68 @@ func (n *RunningBCN) PID() int {
 	return 0
 }
 
+func (n *RunningBCN) startEventRecorder() {
+	go func() {
+		defer close(n.recDone)
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			n.drainRecorder()
+			select {
+			case <-n.recStopCh:
+				n.drainRecorder()
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func (n *RunningBCN) drainRecorder() {
+	n.recMu.Lock()
+	cursor := n.recCursor
+	n.recMu.Unlock()
+	evs, err := n.EventsSinceAll(cursor)
+	if err != nil || len(evs) == 0 {
+		return
+	}
+	n.recMu.Lock()
+	for _, ev := range evs {
+		if ev.Seq > n.recCursor {
+			n.recEvents = append(n.recEvents, ev)
+			n.recCursor = ev.Seq
+		}
+	}
+	n.recMu.Unlock()
+}
+
+func (n *RunningBCN) stopEventRecorder() {
+	n.recStopOnce.Do(func() {
+		if n.recStopCh != nil {
+			close(n.recStopCh)
+		}
+	})
+	if n.recDone != nil {
+		select {
+		case <-n.recDone:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// RecordedEvents drains any pending events and returns the full lossless event log collected since startup.
+func (n *RunningBCN) RecordedEvents() []AuditEvent {
+	n.drainRecorder()
+	n.recMu.Lock()
+	defer n.recMu.Unlock()
+	out := make([]AuditEvent, len(n.recEvents))
+	copy(out, n.recEvents)
+	return out
+}
+
 // Stop gracefully shuts down the bcn process and closes its log handle.
 func (n *RunningBCN) Stop() error {
+	n.stopEventRecorder()
 	n.mu.Lock()
 	if n.stopped {
 		n.mu.Unlock()
@@ -265,7 +346,7 @@ func (n *RunningBCN) AdminCall(method string, params any, resultOut any) error {
 	return nil
 }
 
-// EventsSince fetches audit events with seq > afterSeq.
+// EventsSince fetches one page of audit events with seq > afterSeq.
 func (n *RunningBCN) EventsSince(afterSeq int64) ([]AuditEvent, error) {
 	var resp struct {
 		Events []AuditEvent `json:"events"`
@@ -276,9 +357,37 @@ func (n *RunningBCN) EventsSince(afterSeq int64) ([]AuditEvent, error) {
 	return resp.Events, nil
 }
 
+// EventsSinceAll paginates through all audit events with seq > afterSeq.
+func (n *RunningBCN) EventsSinceAll(afterSeq int64) ([]AuditEvent, error) {
+	var all []AuditEvent
+	cursor := afterSeq
+	for {
+		page, err := n.EventsSince(cursor)
+		if err != nil {
+			if len(all) > 0 {
+				return all, nil
+			}
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		all = append(all, page...)
+		next := page[len(page)-1].Seq
+		if next <= cursor {
+			break
+		}
+		cursor = next
+		if len(page) < 500 {
+			break
+		}
+	}
+	return all, nil
+}
+
 // LastEventSeq returns the latest audit event sequence number (or 0 if none).
 func (n *RunningBCN) LastEventSeq() int64 {
-	evs, err := n.EventsSince(0)
+	evs, err := n.EventsSinceAll(0)
 	if err != nil || len(evs) == 0 {
 		return 0
 	}
@@ -288,13 +397,17 @@ func (n *RunningBCN) LastEventSeq() int64 {
 // WaitEvent polls until a matching audit event arrives or timeout elapses.
 func (n *RunningBCN) WaitEvent(timeout time.Duration, afterSeq int64, match func(AuditEvent) bool) (AuditEvent, error) {
 	deadline := time.Now().Add(timeout)
+	cursor := afterSeq
 	for time.Now().Before(deadline) {
 		if exited, err := n.Exited(); exited {
 			return AuditEvent{}, fmt.Errorf("bcn exited while waiting for audit event: %v", err)
 		}
-		evs, err := n.EventsSince(afterSeq)
+		evs, err := n.EventsSinceAll(cursor)
 		if err == nil {
 			for _, ev := range evs {
+				if ev.Seq > cursor {
+					cursor = ev.Seq
+				}
 				if match(ev) {
 					return ev, nil
 				}
@@ -337,9 +450,13 @@ func (n *RunningBCN) ApprovePendingReviews(agentID string) int {
 
 // DumpEventsToFile writes all captured audit events to path as JSONL.
 func (n *RunningBCN) DumpEventsToFile(path string) {
-	evs, err := n.EventsSince(0)
-	if err != nil {
-		return
+	evs := n.RecordedEvents()
+	if len(evs) == 0 {
+		var err error
+		evs, err = n.EventsSinceAll(0)
+		if err != nil {
+			return
+		}
 	}
 	var buf bytes.Buffer
 	for _, ev := range evs {

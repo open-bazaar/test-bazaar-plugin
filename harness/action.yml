@@ -1,5 +1,5 @@
 name: 'Test Bazaar Compute Harness Plugin (Live E2E)'
-description: 'Run the shared Bazaar Compute 0.4 Harness live acceptance suite with configurable scenario skipping and exact KV prefix caching.'
+description: 'Run the shared Bazaar Compute 0.4 Harness live acceptance suite with exact KV prefix caching.'
 author: 'open-bazaar'
 branding:
   icon: 'terminal'
@@ -15,12 +15,8 @@ inputs:
     required: false
     default: ''
   scenario:
-    description: 'Acceptance scenario to run (mcp-once, mcp-session, mcp-always, bcc, full-access, recovery, refresh, background)'
+    description: 'Acceptance scenario to run (mcp-once, mcp-session, mcp-always, bcc, full-access, recovery, refresh, background, startup-recovery)'
     required: true
-  skip-scenarios:
-    description: 'Comma-separated list of scenarios to skip (merged with profile skip_scenarios)'
-    required: false
-    default: ''
   model:
     description: 'Model ID routed through setup-ai-gateway (e.g. steps.gateway.outputs.model or an aliased model name)'
     required: true

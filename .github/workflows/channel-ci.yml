@@ -14,25 +14,20 @@ on:
         type: string
         default: '.'
       bcn-ref:
-        description: 'Git ref of yuchanns/bazaar-compute-node/cmd/bcn to build'
+        description: 'Git ref of yuchanns/bazaar-compute-node to build'
         required: false
         type: string
         default: '0.4'
+      runner-ref:
+        description: 'Git ref of open-bazaar/test-bazaar-plugin to use for acceptance actions'
+        required: false
+        type: string
+        default: 'v0'
       host-version:
-        description: 'HostVersion ldflag passed when installing bcn'
+        description: 'HostVersion ldflag passed when building bcn'
         required: false
         type: string
         default: '0.4.0-rc.1'
-      extra-test-dir:
-        description: 'Optional Go module directory for plugin-owned offline tests (e.g. tests)'
-        required: false
-        type: string
-        default: ''
-      extra-test-run:
-        description: 'Go test regex when extra-test-dir is set'
-        required: false
-        type: string
-        default: 'TestOffline'
       driver-go-dir:
         description: 'Go module directory containing live Channel E2E tests'
         required: false
@@ -45,11 +40,6 @@ on:
         default: 'TestLive'
       driver-cmd:
         description: 'Optional custom bash command for live Channel E2E driver'
-        required: false
-        type: string
-        default: ''
-      skip-scenarios:
-        description: 'Comma-separated list of channel scenarios to skip'
         required: false
         type: string
         default: ''
@@ -84,19 +74,24 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Checkout
+      - name: Checkout target plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      - name: Run Offline Plugin Checks
-        uses: open-bazaar/test-bazaar-plugin/offline@v0
+      - name: Checkout acceptance runner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: open-bazaar/test-bazaar-plugin
+          ref: ${{ inputs.runner-ref }}
+          path: _bcn_runner
+
+      - name: Run Plugin Manifest & Package Checks
+        uses: ./_bcn_runner/offline
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
           bcn-ref: ${{ inputs.bcn-ref }}
           host-version: ${{ inputs.host-version }}
-          extra-test-dir: ${{ inputs.extra-test-dir }}
-          extra-test-run: ${{ inputs.extra-test-run }}
 
   e2e:
     name: E2E
@@ -106,13 +101,20 @@ jobs:
       group: ${{ inputs.concurrency-group }}
       cancel-in-progress: false
     steps:
-      - name: Checkout
+      - name: Checkout target plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.sha }}
 
+      - name: Checkout acceptance runner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: open-bazaar/test-bazaar-plugin
+          ref: ${{ inputs.runner-ref }}
+          path: _bcn_runner
+
       - name: Run Shared Channel Acceptance
-        uses: open-bazaar/test-bazaar-plugin/channel@v0
+        uses: ./_bcn_runner/channel
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
           bcn-ref: ${{ inputs.bcn-ref }}
@@ -120,7 +122,6 @@ jobs:
           driver-go-dir: ${{ inputs.driver-go-dir }}
           driver-go-run: ${{ inputs.driver-go-run }}
           driver-cmd: ${{ inputs.driver-cmd }}
-          skip-scenarios: ${{ inputs.skip-scenarios }}
           artifacts-dir: ${{ github.workspace }}/.artifacts/e2e
 
       - name: Upload Artifacts

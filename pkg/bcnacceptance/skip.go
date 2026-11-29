@@ -2,7 +2,7 @@ package bcnacceptance
 
 import "strings"
 
-// AllHarnessScenarios lists the canonical 8 live harness acceptance scenarios.
+// AllHarnessScenarios lists the canonical 9 live harness acceptance scenarios (matching 0.3).
 var AllHarnessScenarios = []string{
 	"mcp-once",
 	"mcp-session",
@@ -12,6 +12,7 @@ var AllHarnessScenarios = []string{
 	"recovery",
 	"refresh",
 	"background",
+	"startup-recovery",
 }
 
 // ParseCSVSet splits a comma/whitespace-separated list into a normalized lowercase set.

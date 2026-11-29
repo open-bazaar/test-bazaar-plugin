@@ -1,5 +1,5 @@
-name: 'Test Bazaar Compute Plugin (Offline)'
-description: 'Validate plugin.toml, deterministic plugin.zip packaging, bcn plugin inspect/install, and optional plugin-owned offline tests across Linux, macOS, and Windows.'
+name: 'Test Bazaar Compute Plugin (Manifest & Package Check)'
+description: 'Validate plugin.toml, deterministic plugin.zip packaging, and bcn plugin inspect/install/list across Linux, macOS, and Windows.'
 author: 'open-bazaar'
 branding:
   icon: 'check-circle'
@@ -11,7 +11,7 @@ inputs:
     required: false
     default: '.'
   bcn-ref:
-    description: 'Git ref of github.com/yuchanns/bazaar-compute-node/cmd/bcn to install when bcn is not already in PATH'
+    description: 'Git ref of github.com/yuchanns/bazaar-compute-node to build when bcn is not already in PATH'
     required: false
     default: '0.4'
   host-version:
@@ -23,19 +23,11 @@ inputs:
     required: false
     default: '1.27.x'
   install-bcn:
-    description: 'Install bcn via go install before running offline checks'
+    description: 'Build and install bcn from source before running manifest/package checks'
     required: false
     default: 'true'
-  extra-test-dir:
-    description: 'Optional Go module directory inside the plugin repo where `go vet ./...` and `go test -v -timeout 5m -count=1 -run <extra-test-run> ./...` will be executed'
-    required: false
-    default: ''
-  extra-test-run:
-    description: 'Test regex passed to `go test -run` when extra-test-dir is set'
-    required: false
-    default: 'TestOffline'
   extra-test-cmd:
-    description: 'Optional arbitrary bash command to run additional offline plugin tests'
+    description: 'Optional arbitrary bash command to run additional real non-mock plugin checks'
     required: false
     default: ''
 
@@ -57,9 +49,19 @@ runs:
         BCN_HOST_VERSION: ${{ inputs.host-version }}
       run: |
         mkdir -p "$RUNNER_TEMP/bin"
-        GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" "github.com/yuchanns/bazaar-compute-node/cmd/bcn@${BCN_REF}"
+        rm -rf "$RUNNER_TEMP/bcn-src"
+        mkdir -p "$RUNNER_TEMP/bcn-src"
+        git -C "$RUNNER_TEMP/bcn-src" init -q
+        git -C "$RUNNER_TEMP/bcn-src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
+        git -C "$RUNNER_TEMP/bcn-src" fetch --depth 1 origin "$BCN_REF"
+        git -C "$RUNNER_TEMP/bcn-src" checkout -q FETCH_HEAD
+        exe_ext=""
+        case "$(uname -s)" in
+          MINGW*|MSYS*|CYGWIN*) exe_ext=".exe" ;;
+        esac
+        (cd "$RUNNER_TEMP/bcn-src" && go build -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" -o "$RUNNER_TEMP/bin/bcn${exe_ext}" ./cmd/bcn)
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-        "$RUNNER_TEMP/bin/bcn" --version
+        "$RUNNER_TEMP/bin/bcn${exe_ext}" --version
 
     - name: Validate manifest, packaging, inspect, and install
       shell: bash
@@ -70,21 +72,7 @@ runs:
         action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd)"
         (cd "$action_root" && go run ./cmd/bcn-plugin-check --plugin-dir "$abs_plugin_dir")
 
-    - name: Run plugin Go offline tests
-      if: ${{ inputs.extra-test-dir != '' }}
-      shell: bash
-      env:
-        EXTRA_DIR: ${{ inputs.extra-test-dir }}
-        EXTRA_RUN: ${{ inputs.extra-test-run }}
-      run: |
-        action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd)"
-        export BCN_FIXTURE_CHANNEL_DIR="$action_root/fixtures/channel"
-        export BCN_FIXTURE_HARNESS_DIR="$action_root/fixtures/harness"
-        cd "$EXTRA_DIR"
-        go vet ./...
-        go test -v -timeout 5m -count=1 -run "$EXTRA_RUN" ./...
-
-    - name: Run custom offline test command
+    - name: Run custom check command
       if: ${{ inputs.extra-test-cmd != '' }}
       shell: bash
       env:

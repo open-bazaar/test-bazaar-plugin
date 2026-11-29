@@ -30,6 +30,7 @@ type HarnessProfile struct {
 	RefreshWaitSeconds    int            `json:"refresh_wait_seconds,omitempty"`
 	BackgroundHint        string         `json:"background_hint,omitempty"`
 	PrepareScript         string         `json:"prepare_script,omitempty"`
+	StartupRecovery       string         `json:"startup_recovery,omitempty"`
 }
 
 func defaultProfile() HarnessProfile {
@@ -113,8 +114,8 @@ func (p HarnessProfile) isFullAccess(scenario string) bool {
 	return false
 }
 
-func (p HarnessProfile) skipSet(extraCSV string) map[string]bool {
-	out := bcnacceptance.ParseCSVSet(extraCSV)
+func (p HarnessProfile) skipSet() map[string]bool {
+	out := map[string]bool{}
 	for _, s := range p.SkipScenarios {
 		k := strings.ToLower(strings.TrimSpace(s))
 		if k != "" {

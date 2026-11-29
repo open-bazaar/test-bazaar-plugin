@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -100,7 +101,6 @@ func main() {
 	profileFlag := flag.String("profile", "", "Path to acceptance profile JSON (defaults to <plugin-dir>/tests/acceptance.json if present)")
 	scenarioFlag := flag.String("scenario", os.Getenv("BCN_E2E_SCENARIO"), "Scenario name to execute")
 	scenariosFlag := flag.String("scenarios", "", "Explicit CSV list of scenarios (used with --plan)")
-	skipFlag := flag.String("skip-scenarios", os.Getenv("BCN_SKIP_SCENARIOS"), "CSV list of scenarios to skip")
 	modelFlag := flag.String("model", os.Getenv("BCN_E2E_MODEL"), "Model name for live acceptance")
 	bcnBinFlag := flag.String("bcn-bin", "", "Path to bcn binary (defaults to BCN_BIN or PATH)")
 	artifactsFlag := flag.String("artifacts", os.Getenv("BCN_E2E_ARTIFACTS"), "Artifacts directory")
@@ -116,7 +116,7 @@ func main() {
 	if err != nil {
 		fatal("%v", err)
 	}
-	skipSet := profile.skipSet(*skipFlag)
+	skipSet := profile.skipSet()
 
 	if *planOnly {
 		base := bcnacceptance.AllHarnessScenarios
@@ -271,6 +271,27 @@ func main() {
 		nodeEnv[profile.APIKeyEnv] = "inherited-key-overridden-by-config"
 		opts[profile.APIKeyOption] = apiKey
 	}
+	if scenario == "startup-recovery" && profile.StartupRecovery == "claudecode" {
+		opts["effort"] = "unsupported-startup-effort"
+	}
+
+	var codexSqliteBlock string
+	if scenario == "startup-recovery" && profile.StartupRecovery == "codex" {
+		codexSqliteBlock = filepath.Join(tmp, "sqlite-startup")
+		if err := os.WriteFile(codexSqliteBlock, []byte("This path is a file, not a SQLite state directory.\n"), 0o600); err != nil {
+			fatal("write sqlite blocker: %v", err)
+		}
+		codexCfgPath := filepath.Join(cliHome, "config.toml")
+		if rawCfg, rerr := os.ReadFile(codexCfgPath); rerr == nil {
+			// Insert top-level sqlite_home before the first [table] section so TOML keeps it top-level!
+			line := fmt.Sprintf("sqlite_home = %q\n", filepath.Join(codexSqliteBlock, "state"))
+			if werr := os.WriteFile(codexCfgPath, append([]byte(line), rawCfg...), 0o600); werr != nil {
+				fatal("patch codex config.toml with sqlite_home: %v", werr)
+			}
+		} else {
+			fatal("read codex config.toml for startup-recovery: %v", rerr)
+		}
+	}
 
 	sandbox := "workspace-write"
 	if profile.isFullAccess(scenario) {
@@ -405,7 +426,7 @@ func main() {
 	if err != nil || len(reports) == 0 || !reports[0].Result.Available {
 		fail("online agents.inspect failed: reports=%+v err=%v", reports, err)
 	}
-	if profile.InspectMCPTool {
+	if profile.InspectMCPTool && scenario != "startup-recovery" {
 		foundMCPTool := false
 		for _, s := range reports[0].Result.MCPServers {
 			if s.Name == "test" {
@@ -420,6 +441,33 @@ func main() {
 			fail("expected MCP server test/get_value in online agents.inspect: %+v", reports[0].Result)
 		}
 	}
+
+	findSessionPID := func() int {
+		if activeNode == nil {
+			return 0
+		}
+		for _, c := range bcnacceptance.LinuxDescendants(activeNode.PID()) {
+			if profile.ProcessEnvKey != "" && c.Env[profile.ProcessEnvKey] != cliHome {
+				continue
+			}
+			if len(profile.ProcessMatch) == 0 {
+				if c.PPID == activeNode.PID() {
+					return c.PID
+				}
+				continue
+			}
+			for _, pat := range profile.ProcessMatch {
+				if pat != "" && strings.Contains(c.Cmdline, pat) {
+					return c.PID
+				}
+			}
+		}
+		return 0
+	}
+
+	var startupFailures []bcnacceptance.AuditEvent
+	var sourceStderrLines []string
+	claudeStartupInterrupted := false
 
 	// runTurn waits for turn completion with NO arbitrary per-turn timeout (strict 0.3 parity).
 	// It exits immediately if the bcn daemon exits unexpectedly.
@@ -454,23 +502,44 @@ func main() {
 			if exited, exitErr := activeNode.Exited(); exited {
 				fail("bcn exited unexpectedly during turn (body=%q, err=%v)\nlog:\n%s", body, exitErr, activeNode.LogText())
 			}
-			evs, err := activeNode.EventsSince(afterSeq)
+			evs, err := activeNode.EventsSinceAll(loggedSeq)
 			if err == nil {
 				for _, ev := range evs {
 					if ev.Seq > loggedSeq {
 						loggedSeq = ev.Seq
 						switch ev.Type {
 						case "harness.turn_started", "harness.tool_started", "harness.tool_completed", "harness.turn.steer.accepted",
-							"approval.requested", "approval.decided", "harness.session_expired",
+							"approval.requested", "approval.decided", "harness.session_expired", "harness.session.failed",
 							"harness.turn_completed", "harness.turn_failed", "harness.turn_cancelled":
 							fmt.Printf("[%s] event seq=%d type=%s payload=%v\n", time.Now().Format(time.RFC3339), ev.Seq, ev.Type, ev.Payload)
+						}
+						if ev.Type == "harness.source.stderr" {
+							data := fmt.Sprint(ev.Payload["data"])
+							sourceStderrLines = append(sourceStderrLines, data)
+							if scenario == "startup-recovery" && profile.StartupRecovery == "claudecode" &&
+								!claudeStartupInterrupted && strings.Contains(data, "unsupported-startup-effort") {
+								claudeStartupInterrupted = true
+								if pid := findSessionPID(); pid > 0 {
+									fmt.Printf("[%s] startup-recovery: terminating initial Claude CLI pid=%d after unsupported-startup-effort stderr\n",
+										time.Now().Format(time.RFC3339), pid)
+									bcnacceptance.TerminatePID(pid)
+								}
+							}
+						}
+						if scenario == "startup-recovery" && ev.Type == "harness.session.failed" {
+							if len(startupFailures) == 0 && codexSqliteBlock != "" {
+								fmt.Printf("[%s] startup-recovery: removing sqlite blocker %s after first startup failure\n",
+									time.Now().Format(time.RFC3339), codexSqliteBlock)
+								_ = os.Remove(codexSqliteBlock)
+							}
+							startupFailures = append(startupFailures, ev)
 						}
 					}
 					if steer && !steered && (ev.Type == "harness.content_delta" || ev.Type == "harness.tool_started") {
 						chSrv.PushDM("steer-"+bcnacceptance.RandomHex(4), profile.SteerInput)
 						steered = true
 					}
-					if stopAtStarted && (ev.Type == "harness.turn_started" || ev.Type == "harness.turn.requested") {
+					if stopAtStarted && ev.Type == "harness.turn_started" {
 						terminal = ev
 						break
 					}
@@ -488,8 +557,8 @@ func main() {
 		if !stopAtStarted && terminal.Type != "harness.turn_completed" {
 			fail("expected harness.turn_completed, got %s: %+v\nlog:\n%s", terminal.Type, terminal.Payload, activeNode.LogText())
 		}
-		allEvs, _ := activeNode.EventsSince(0)
-		turnEvs, _ := activeNode.EventsSince(afterSeq)
+		allEvs, _ := activeNode.EventsSinceAll(0)
+		turnEvs, _ := activeNode.EventsSinceAll(afterSeq)
 		sid := fmt.Sprint(terminal.Payload["sessionId"])
 		var provThread string
 		for _, ev := range allEvs {
@@ -579,27 +648,36 @@ func main() {
 		return lastRes
 	}
 
-	findSessionPID := func() int {
-		for _, c := range bcnacceptance.LinuxDescendants(activeNode.PID()) {
-			if profile.ProcessEnvKey != "" && c.Env[profile.ProcessEnvKey] != cliHome {
-				continue
+	switch scenario {
+	case "startup-recovery":
+		if profile.StartupRecovery != "codex" && profile.StartupRecovery != "claudecode" {
+			fail("startup-recovery requires profile.startup_recovery = codex|claudecode (got %q)", profile.StartupRecovery)
+		}
+		first := runTurn("你好，先跟我打个招呼吧。", false, true)
+		if len(startupFailures) == 0 {
+			fail("startup-recovery: expected at least one harness.session.failed event from real CLI startup failure")
+		}
+		joinedStderr := strings.ToLower(strings.Join(sourceStderrLines, "\n"))
+		switch profile.StartupRecovery {
+		case "codex":
+			if !strings.Contains(joinedStderr, "sqlite") {
+				fail("startup-recovery (codex): expected sqlite diagnostic in harness.source.stderr, got %q", joinedStderr)
 			}
-			if len(profile.ProcessMatch) == 0 {
-				if c.PPID == activeNode.PID() {
-					return c.PID
+			for _, sf := range startupFailures {
+				errText := strings.ToLower(fmt.Sprint(sf.Payload["error"]))
+				if !strings.Contains(errText, "sqlite") {
+					fail("startup-recovery (codex): expected sqlite error in harness.session.failed payload, got %+v", sf.Payload)
 				}
-				continue
 			}
-			for _, pat := range profile.ProcessMatch {
-				if pat != "" && strings.Contains(c.Cmdline, pat) {
-					return c.PID
-				}
+		case "claudecode":
+			if !strings.Contains(joinedStderr, "unsupported-startup-effort") {
+				fail("startup-recovery (claudecode): expected unsupported-startup-effort in harness.source.stderr, got %q", joinedStderr)
 			}
 		}
-		return 0
-	}
+		if first.ProviderThreadID == "" || first.TurnID == "" || first.TurnID == "<nil>" {
+			fail("startup-recovery: expected recovered providerThreadId and turnId, got %+v", first)
+		}
 
-	switch scenario {
 	case "mcp-once":
 		queryMCP("once", "once")
 
@@ -732,14 +810,20 @@ func main() {
 
 	case "refresh":
 		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
-		first := runTurn("Please remember that I prefer brief replies.", false, false)
-		if err := os.WriteFile(filepath.Join(workspaceDir, profile.RefreshFile), []byte("Keep replies concise.\n"), 0o644); err != nil {
-			fail("update %s: %v", profile.RefreshFile, err)
-		}
-		time.Sleep(time.Duration(profile.RefreshWaitSeconds) * time.Second)
-		refreshed := runTurn("What reply style did I ask for? Please reply to me.", false, true)
-		if refreshed.ProviderThreadID == first.ProviderThreadID {
-			fail("expected fresh provider thread after %s update (still %q)", profile.RefreshFile, refreshed.ProviderThreadID)
+		prev := runTurn("Please remember that I prefer brief replies.", false, false)
+		// 0.3 parity (bcc_application.py:731-739, F147): update EVERY instruction file and verify fresh session/thread.
+		for idx, fname := range profile.InstructionFiles {
+			content := fmt.Sprintf("Keep replies concise (refresh %d: %s).\n", idx+1, fname)
+			if err := os.WriteFile(filepath.Join(workspaceDir, fname), []byte(content), 0o644); err != nil {
+				fail("update %s: %v", fname, err)
+			}
+			time.Sleep(time.Duration(profile.RefreshWaitSeconds) * time.Second)
+			refreshed := runTurn("What reply style did I ask for? Please reply to me.", false, true)
+			if refreshed.SessionID == prev.SessionID || refreshed.ProviderThreadID == prev.ProviderThreadID {
+				fail("expected fresh session and provider thread after %s update (prev=%s/%s got=%s/%s)",
+					fname, prev.SessionID, prev.ProviderThreadID, refreshed.SessionID, refreshed.ProviderThreadID)
+			}
+			prev = refreshed
 		}
 
 	case "background":
@@ -797,6 +881,14 @@ func main() {
 		}
 		checkPreview()
 
+		// 0.3 parity (bcc_application.py:834-839, F147): start an active turn and close the node
+		// mid-turn while both the active harness session and background preview server are running.
+		active := runTurn("Please check the preview once more and leave it running.", false, true)
+		if active.SessionID != first.SessionID || active.ProviderThreadID != first.ProviderThreadID {
+			fail("expected background-active-close to reuse session/thread: got (%s,%s) want (%s,%s)",
+				active.SessionID, active.ProviderThreadID, first.SessionID, first.ProviderThreadID)
+		}
+
 	default:
 		fail("unknown scenario %q", scenario)
 	}
@@ -804,7 +896,99 @@ func main() {
 	if err := cleanup(); err != nil {
 		fatal("cleanup check failed: %v", err)
 	}
+	if err := verifySourceAuditCoverage(artDir, scenario); err != nil {
+		fatal("source audit coverage failed: %v", err)
+	}
 	fmt.Printf("PASS: %s harness acceptance scenario %q succeeded\n", manifest.ID, scenario)
+}
+
+func verifySourceAuditCoverage(artDir, scenario string) error {
+	files, err := filepath.Glob(filepath.Join(artDir, "audit-*.jsonl"))
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no audit-*.jsonl files found in %s", artDir)
+	}
+	type sourceMsg struct {
+		seq       int64
+		monoNs    int64
+		direction string
+	}
+	bySource := map[string][]sourceMsg{}
+	closedSeq := map[string]int64{}
+
+	for _, path := range files {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64<<10), 8<<20)
+		for sc.Scan() {
+			var ev bcnacceptance.AuditEvent
+			if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+				continue
+			}
+			switch ev.Type {
+			case "harness.source.sent", "harness.source.received":
+				sid := fmt.Sprint(ev.Payload["source_id"])
+				if sid == "" || sid == "<nil>" {
+					f.Close()
+					return fmt.Errorf("%s missing source_id: %+v", ev.Type, ev.Payload)
+				}
+				seqFloat, _ := ev.Payload["sequence"].(float64)
+				monoFloat, _ := ev.Payload["monotonic_ns"].(float64)
+				bySource[sid] = append(bySource[sid], sourceMsg{
+					seq:       int64(seqFloat),
+					monoNs:    int64(monoFloat),
+					direction: strings.TrimPrefix(ev.Type, "harness.source."),
+				})
+			case "harness.source.closed":
+				sid := fmt.Sprint(ev.Payload["source_id"])
+				seqFloat, _ := ev.Payload["sequence"].(float64)
+				if sid != "" && sid != "<nil>" {
+					closedSeq[sid] = int64(seqFloat)
+				}
+			}
+		}
+		_ = f.Close()
+	}
+
+	if len(bySource) == 0 {
+		return fmt.Errorf("expected native harness.source.{sent,received} audit events (F94), observed 0")
+	}
+	for sid, msgs := range bySource {
+		sort.Slice(msgs, func(i, j int) bool { return msgs[i].seq < msgs[j].seq })
+		var prevMono int64
+		sawSent := false
+		for idx, m := range msgs {
+			wantSeq := int64(idx + 1)
+			if m.seq != wantSeq {
+				return fmt.Errorf("source %s has non-contiguous sequence at index %d: got %d want %d", sid, idx, m.seq, wantSeq)
+			}
+			if idx > 0 && m.monoNs > 0 && prevMono > 0 && m.monoNs < prevMono {
+				return fmt.Errorf("source %s monotonic_ns regressed at seq %d: %d < %d", sid, m.seq, m.monoNs, prevMono)
+			}
+			if m.monoNs > 0 {
+				prevMono = m.monoNs
+			}
+			if m.direction == "sent" {
+				sawSent = true
+			}
+		}
+		if !sawSent {
+			return fmt.Errorf("source %s recorded no sent frames", sid)
+		}
+		if cseq, ok := closedSeq[sid]; ok && cseq != int64(len(msgs)) {
+			return fmt.Errorf("source %s closed sequence=%d does not match observed count=%d", sid, cseq, len(msgs))
+		}
+	}
+	if (scenario == "recovery" || scenario == "refresh" || scenario == "startup-recovery") && len(closedSeq) == 0 {
+		return fmt.Errorf("scenario %q expected at least one harness.source.closed audit event before final shutdown", scenario)
+	}
+	fmt.Printf("Verified native harness.source.* audit coverage: %d sources (%d closed before stop)\n", len(bySource), len(closedSeq))
+	return nil
 }
 
 func fatal(format string, args ...any) {
