@@ -241,6 +241,8 @@ jobs:
 
       - name: Run Shared Harness Acceptance
         uses: ./_bcn_runner/harness
+        env:
+          BCN_SRC_DIR: ${{ runner.temp }}/bcn-src
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
           profile: ${{ inputs.profile }}

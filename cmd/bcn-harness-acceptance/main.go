@@ -321,6 +321,57 @@ func main() {
 		fatal("expected available=true in bcn agent inspect:\n%s", inspOut)
 	}
 
+	// 0.3 parity (test_application.py:148-168, W4): execute real non-mock lifecycle, steering,
+	// and (for ClaudeCode) boundary direct-harness E2E tests against the real CLI + gateway
+	// before running the full bcc scenario.
+	if scenario == "bcc" {
+		if bcnSrcDir := strings.TrimSpace(os.Getenv("BCN_SRC_DIR")); bcnSrcDir != "" {
+			providerKind := strings.ToLower(strings.TrimPrefix(manifest.ID, "harness-"))
+			steeringInput := "Reply with one short sentence."
+			exitClosesSource := "true"
+			procMatch := strings.Join(profile.ProcessMatch, ",")
+			switch providerKind {
+			case "codex":
+				exitClosesSource = "false"
+				procMatch = "app-server"
+			case "claudecode":
+				steeringInput = "/cost"
+				procMatch = "--session-id=,--resume="
+			case "antigravity":
+				procMatch = "--process-per-session"
+			}
+			optsJSON, _ := json.Marshal(opts)
+			e2eEnv := os.Environ()
+			for k, v := range nodeEnv {
+				e2eEnv = append(e2eEnv, k+"="+v)
+			}
+			e2eEnv = append(e2eEnv,
+				"BCN_E2E_PLUGIN_DIR="+absPluginDir,
+				"BCN_E2E_WORKSPACE="+workspaceDir,
+				"BCN_E2E_ARTIFACTS_DIR="+artDir,
+				"BCN_E2E_PROVIDER="+providerKind,
+				"BCN_E2E_STEERING_INPUT="+steeringInput,
+				"BCN_E2E_PROCESS_MATCH="+procMatch,
+				"BCN_E2E_PROCESS_ENV_KEY="+profile.ProcessEnvKey,
+				"BCN_E2E_EXIT_CLOSES_SOURCE="+exitClosesSource,
+				"BCN_E2E_OPTIONS_JSON="+string(optsJSON),
+			)
+			testRegex := "^(TestHarnessE2ELifecycle|TestHarnessE2ESteering)$"
+			if providerKind == "claudecode" {
+				testRegex = "^(TestHarnessE2ELifecycle|TestHarnessE2ESteering|TestHarnessE2EBoundary)$"
+			}
+			fmt.Printf("=== Running direct harness E2E (%s, provider=%s) ===\n", testRegex, providerKind)
+			directCmd := exec.Command("go", "test", "-tags=harness_e2e", "-v", "-count=1", "-timeout=20m", "./internal/node/harness", "-run", testRegex)
+			directCmd.Dir = bcnSrcDir
+			directCmd.Env = e2eEnv
+			directCmd.Stdout = os.Stdout
+			directCmd.Stderr = os.Stderr
+			if err := directCmd.Run(); err != nil {
+				fatal("direct harness E2E (%s) failed: %v", testRegex, err)
+			}
+		}
+	}
+
 	var nodeMu sync.Mutex
 	var activeNode *bcnacceptance.RunningBCN
 	nodeRunIdx := 0
