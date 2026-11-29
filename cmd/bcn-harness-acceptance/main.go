@@ -916,14 +916,18 @@ func main() {
 	case "refresh":
 		chSrv.SetDecisionFunc(func(pr bcnacceptance.PromptRecord) string { return "approve:once" })
 		prev := runTurn("Please remember that I prefer brief replies.", false, false)
-		// 0.3 parity (bcc_application.py:731-739, F147): update EVERY instruction file and verify fresh session/thread.
+		// 0.3 parity (bcc_application.py:731-739 / antigravity bcc_application.py:765, F147):
+		// update EVERY instruction file and verify a fresh session & provider thread.
+		// Non-final files MUST wait for turn completion (stopAtStarted=false) so the next
+		// file's message does not steer into an still-active turn on the previous session.
 		for idx, fname := range profile.InstructionFiles {
 			content := fmt.Sprintf("Keep replies concise (refresh %d: %s).\n", idx+1, fname)
 			if err := os.WriteFile(filepath.Join(workspaceDir, fname), []byte(content), 0o644); err != nil {
 				fail("update %s: %v", fname, err)
 			}
 			time.Sleep(time.Duration(profile.RefreshWaitSeconds) * time.Second)
-			refreshed := runTurn("What reply style did I ask for? Please reply to me.", false, true)
+			stopAtStarted := idx == len(profile.InstructionFiles)-1
+			refreshed := runTurn("What reply style did I ask for? Please reply to me.", false, stopAtStarted)
 			if refreshed.SessionID == prev.SessionID || refreshed.ProviderThreadID == prev.ProviderThreadID {
 				fail("expected fresh session and provider thread after %s update (prev=%s/%s got=%s/%s)",
 					fname, prev.SessionID, prev.ProviderThreadID, refreshed.SessionID, refreshed.ProviderThreadID)
