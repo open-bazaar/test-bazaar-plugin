@@ -22,13 +22,9 @@ local function parseSender(rest)
 end
 
 local function runBCC(sess, args, stdinData)
-  local fullArgs = { "bcc" }
-  for i = 1, #args do
-    fullArgs[#fullArgs + 1] = args[i]
-  end
   local spec = {
-    command = "bcn",
-    args = fullArgs,
+    command = "bcc",
+    args = args,
     cwd = sess.workspace,
     env = sess.env,
     timeoutMs = 30000,
