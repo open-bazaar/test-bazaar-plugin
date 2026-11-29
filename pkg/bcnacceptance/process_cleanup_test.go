@@ -19,7 +19,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 )
+
+func blockForever() {
+	for {
+		time.Sleep(time.Hour)
+	}
+}
 
 func emit(v any) {
 	b, _ := json.Marshal(v)
@@ -38,9 +45,9 @@ func main() {
 	switch mode {
 	case "leaf":
 		emit(map[string]any{"method": "test/leaf", "pid": os.Getpid()})
-		select {}
+		blockForever()
 	case "leaf-silent":
-		select {}
+		blockForever()
 	case "grandchild-mid":
 		cmd := exec.Command(exe, "leaf")
 		cmd.Stdout = os.Stdout
@@ -80,7 +87,7 @@ func main() {
 	if len(os.Args) >= 3 && os.Args[2] == "hold" {
 		// Hold mode simulates a slow/hung CLI that does not exit immediately on stdin EOF,
 		// so the cancel outcome exercises host cancellation + process-tree termination.
-		select {}
+		blockForever()
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	if sc.Scan() {
