@@ -2,13 +2,15 @@ package bcnacceptance
 
 import (
 	"archive/zip"
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // PackageEmbedFS deterministically zips all files under subdir of fsys into outZip.
@@ -91,95 +93,80 @@ func CopyFixtureAttachment(fsys fs.FS, homeDir, agentID string) ([]byte, error) 
 	return raw, nil
 }
 
-func formatTOMLOptions(opts map[string]any) string {
-	var sb strings.Builder
-	keys := make([]string, 0, len(opts))
-	for k := range opts {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v := opts[k]
-		if v == nil {
-			continue
-		}
-		switch tv := v.(type) {
-		case string:
-			if tv != "" {
-				fmt.Fprintf(&sb, "%s = %q\n", k, tv)
-			}
-		case bool:
-			fmt.Fprintf(&sb, "%s = %t\n", k, tv)
-		case float64:
-			if tv == float64(int64(tv)) {
-				fmt.Fprintf(&sb, "%s = %d\n", k, int64(tv))
-			} else {
-				fmt.Fprintf(&sb, "%s = %g\n", k, tv)
-			}
-		case int:
-			fmt.Fprintf(&sb, "%s = %d\n", k, tv)
-		default:
-			fmt.Fprintf(&sb, "%s = %q\n", k, fmt.Sprint(tv))
-		}
-	}
-	return sb.String()
+// FixtureChannel and FixtureHarness are the plugin names of the shared fixtures.
+const (
+	FixtureChannel = "e2e-channel"
+	FixtureHarness = "e2e-harness"
+)
+
+// NodeAgent is one [[agents]] entry of the node's config.toml. Each channel and
+// harness entry names its plugin under "kind"; its other keys are that plugin's
+// options.
+type NodeAgent struct {
+	ID          string           `toml:"id"`
+	Name        string           `toml:"name"`
+	Mode        string           `toml:"mode"`
+	Sandbox     string           `toml:"sandbox,omitempty"`
+	IdleTimeout float64          `toml:"idle_timeout"`
+	Harness     []map[string]any `toml:"harness"`
+	Channel     []map[string]any `toml:"channel"`
 }
 
-// WriteChannelNodeConfig writes a minimal BCN config.toml binding channelPluginID and harness-e2e-echo.
-func WriteChannelNodeConfig(homeDir, agentID, agentName, channelPluginID string, opts map[string]any) error {
+// Provider is a channel or harness entry for plugin kind with options.
+func Provider(kind string, options map[string]any) map[string]any {
+	p := map[string]any{"kind": kind}
+	for k, v := range options {
+		if v != nil {
+			p[k] = v
+		}
+	}
+	return p
+}
+
+// WriteNodeConfig writes homeDir/config.toml for agents. Logs go to the node's
+// stderr as JSON lines, where RunningBCN reads the audit events from.
+func WriteNodeConfig(homeDir string, agents ...NodeAgent) error {
+	doc := struct {
+		Version string         `toml:"version"`
+		Logging map[string]any `toml:"logging"`
+		Agents  []NodeAgent    `toml:"agents"`
+	}{
+		Version: "6",
+		Logging: map[string]any{"format": "json", "level": "info"},
+		Agents:  agents,
+	}
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(doc); err != nil {
+		return fmt.Errorf("encode config.toml: %w", err)
+	}
+	if err := os.MkdirAll(homeDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(homeDir, "config.toml"), buf.Bytes(), 0o600)
+}
+
+// WriteChannelNodeConfig writes a config.toml whose agent speaks through the channel
+// plugin channelName, configured with opts, and answers with the e2e-harness fixture.
+func WriteChannelNodeConfig(homeDir, agentID, agentName, channelName string, opts map[string]any) error {
 	if agentName == "" {
 		agentName = "Channel Test"
 	}
-	cfg := fmt.Sprintf(`version = 1
-revision = 1
-
-[[agents]]
-id = %q
-name = %q
-mode = "dangerous_individual"
-sandbox = "danger-full-access"
-idle_timeout = 0
-
-[[agents.channels]]
-id = "%s-1"
-plugin = %q
-
-[agents.channels.options]
-%s
-[[agents.harnesses]]
-id = "harness-e2e-echo-1"
-plugin = "harness-e2e-echo"
-`, agentID, agentName, channelPluginID, channelPluginID, formatTOMLOptions(opts))
-	return os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte(cfg), 0o600)
+	return WriteNodeConfig(homeDir, NodeAgent{
+		ID: agentID, Name: agentName, Mode: "dangerous_individual", Sandbox: "danger-full-access",
+		Channel: []map[string]any{Provider(channelName, opts)},
+		Harness: []map[string]any{Provider(FixtureHarness, nil)},
+	})
 }
 
-// WriteHarnessNodeConfig writes a minimal BCN config.toml binding channel-e2e and pluginID.
-func WriteHarnessNodeConfig(homeDir, agentID, pluginID, channelURL, sandbox string, idleTimeout int, opts map[string]any) error {
+// WriteHarnessNodeConfig writes a config.toml whose agent runs the harness plugin
+// harnessName with opts and speaks through the e2e-channel fixture at serverURL.
+func WriteHarnessNodeConfig(homeDir, agentID, harnessName, serverURL, sandbox string, idleTimeout float64, opts map[string]any) error {
 	if sandbox == "" {
 		sandbox = "workspace-write"
 	}
-	cfg := fmt.Sprintf(`version = 1
-revision = 1
-
-[[agents]]
-id = %q
-name = "Assistant"
-mode = "session"
-sandbox = %q
-idle_timeout = %d
-
-[[agents.channels]]
-id = "channel-e2e-1"
-plugin = "channel-e2e"
-
-[agents.channels.options]
-baseUrl = %q
-
-[[agents.harnesses]]
-id = "%s-1"
-plugin = %q
-
-[agents.harnesses.options]
-%s`, agentID, sandbox, idleTimeout, channelURL, pluginID, pluginID, formatTOMLOptions(opts))
-	return os.WriteFile(filepath.Join(homeDir, "config.toml"), []byte(cfg), 0o600)
+	return WriteNodeConfig(homeDir, NodeAgent{
+		ID: agentID, Name: "Assistant", Mode: "session", Sandbox: sandbox, IdleTimeout: idleTimeout,
+		Channel: []map[string]any{Provider(FixtureChannel, map[string]any{"server": serverURL})},
+		Harness: []map[string]any{Provider(harnessName, opts)},
+	})
 }
