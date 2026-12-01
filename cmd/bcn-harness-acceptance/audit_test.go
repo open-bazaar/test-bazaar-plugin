@@ -18,6 +18,14 @@ func makeAudit(name string, observedMs int64, ctx map[string]any, payload any) b
 	}
 }
 
+func codexProfile() HarnessProfile {
+	return HarnessProfile{
+		VerifySourceAudit:  true,
+		VerifyModelUpdated: "codex",
+		CommandDetailMode:  "exit_and_cwd",
+	}
+}
+
 func TestVerifyAuditInvariantsPass(t *testing.T) {
 	rc := int64(0)
 	dur := int64(42)
@@ -60,8 +68,12 @@ func TestVerifyAuditInvariantsPass(t *testing.T) {
 			"source_id": "src1", "sequence": 2, "returncode": rc,
 		}),
 	}
-	if err := verifyAuditInvariants(events); err != nil {
+	if err := verifyAuditInvariants(events, codexProfile()); err != nil {
 		t.Fatalf("verifyAuditInvariants failed: %v", err)
+	}
+	// Opt-out profile skips all checks cleanly.
+	if err := verifyAuditInvariants(nil, HarnessProfile{}); err != nil {
+		t.Fatalf("empty profile should skip audit invariants: %v", err)
 	}
 }
 
@@ -79,16 +91,33 @@ func TestVerifyAuditInvariantsCatchesViolations(t *testing.T) {
 			"payload": map[string]any{"type": "completed"},
 		}),
 	}
-	// Missing harness.source.closed
-	if err := verifyAuditInvariants(base); err == nil || !strings.Contains(err.Error(), "close") {
+	if err := verifyAuditInvariants(base, codexProfile()); err == nil || !strings.Contains(err.Error(), "close") {
 		t.Fatalf("expected close mismatch error, got %v", err)
 	}
-	// With close, still missing harness.model.updated
 	withClose := append(append([]bcnacceptance.AuditEvent(nil), base...),
 		makeAudit("harness.source.closed", 1040, map[string]any{"session_id": "s1"}, map[string]any{
 			"source_id": "src1", "sequence": 2, "returncode": 0,
 		}))
-	if err := verifyAuditInvariants(withClose); err == nil || !strings.Contains(err.Error(), "model.updated") {
+	if err := verifyAuditInvariants(withClose, codexProfile()); err == nil || !strings.Contains(err.Error(), "model.updated") {
 		t.Fatalf("expected missing model.updated error, got %v", err)
+	}
+}
+
+func TestApprovalCallIDPaths(t *testing.T) {
+	rec := bcnacceptance.ApprovalRecord{
+		RequestID: "req-1",
+		Details: map[string]any{
+			"itemId":   "item-1",
+			"toolCall": map[string]any{"toolCallId": "tc-1"},
+		},
+	}
+	if got := approvalCallID(rec, "request_id"); got != "req-1" {
+		t.Fatalf("request_id = %q", got)
+	}
+	if got := approvalCallID(rec, "itemId"); got != "item-1" {
+		t.Fatalf("itemId = %q", got)
+	}
+	if got := approvalCallID(rec, "toolCall.toolCallId"); got != "tc-1" {
+		t.Fatalf("toolCall.toolCallId = %q", got)
 	}
 }

@@ -48,24 +48,25 @@ runs:
         go-version: ${{ inputs.go-version }}
         cache: false
 
+    - name: Checkout bcn
+      if: ${{ inputs.install-bcn == 'true' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: yuchanns/bazaar-compute-node
+        ref: ${{ inputs.bcn-ref }}
+        path: .bcn-src
+        persist-credentials: false
+
     - name: Install bcn
       if: ${{ inputs.install-bcn == 'true' }}
       shell: bash
       env:
         GOPRIVATE: github.com/yuchanns/bazaar-compute-node
-        BCN_REF: ${{ inputs.bcn-ref }}
         BCN_HOST_VERSION: ${{ inputs.host-version }}
       run: |
         mkdir -p "$RUNNER_TEMP/bin"
-        # Build from a source checkout so any branch, tag, or commit works, including
-        # refs whose cmd/bcn module resolves the root module through go.work.
-        src="$RUNNER_TEMP/bcn-src"
-        rm -rf "$src"
-        git init -q "$src"
-        git -C "$src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
-        git -C "$src" fetch -q --depth 1 origin "$BCN_REF"
-        git -C "$src" checkout -q FETCH_HEAD
-        (cd "$src" && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.version=${BCN_HOST_VERSION}" ./cmd/bcn)
+        (cd .bcn-src && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.version=${BCN_HOST_VERSION}" ./cmd/bcn)
+        rm -rf .bcn-src
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/bin/bcn" --version
 

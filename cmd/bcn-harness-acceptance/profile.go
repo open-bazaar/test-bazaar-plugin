@@ -12,6 +12,7 @@ import (
 
 // HarnessProfile defines plugin-specific configuration for the shared harness acceptance suite.
 type HarnessProfile struct {
+	Scenarios             []string       `json:"scenarios,omitempty"`
 	SkipScenarios         []string       `json:"skip_scenarios,omitempty"`
 	FullAccessScenarios   []string       `json:"full_access_scenarios,omitempty"`
 	APIKeyEnv             string         `json:"api_key_env,omitempty"`
@@ -32,6 +33,10 @@ type HarnessProfile struct {
 	RefreshWaitSeconds    int            `json:"refresh_wait_seconds,omitempty"`
 	BackgroundHint        string         `json:"background_hint,omitempty"`
 	PrepareScript         string         `json:"prepare_script,omitempty"`
+	VerifySourceAudit     bool           `json:"verify_source_audit,omitempty"`
+	VerifyModelUpdated    string         `json:"verify_model_updated,omitempty"`
+	CommandDetailMode     string         `json:"command_detail_mode,omitempty"`
+	VerifyMCPDetail       bool           `json:"verify_mcp_detail,omitempty"`
 }
 
 func defaultProfile() HarnessProfile {

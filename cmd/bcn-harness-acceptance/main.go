@@ -154,6 +154,9 @@ func main() {
 
 	if *planOnly {
 		base := bcnacceptance.AllHarnessScenarios
+		if len(profile.Scenarios) > 0 {
+			base = profile.Scenarios
+		}
 		if strings.TrimSpace(*scenariosFlag) != "" {
 			base = nil
 			for _, part := range strings.FieldsFunc(*scenariosFlag, func(r rune) bool {
@@ -396,7 +399,7 @@ func main() {
 				return fmt.Errorf("leaked child process after bcn stop: pid=%d cmd=%q", c.PID, c.Cmdline)
 			}
 		}
-		if err := verifyAuditInvariants(n.Events()); err != nil {
+		if err := verifyAuditInvariants(n.Events(), profile); err != nil {
 			return err
 		}
 		return nil
@@ -638,40 +641,42 @@ func main() {
 				fail("%s: the MCP call did not complete: %+v", p.Label, c.Payload)
 			}
 		}
-		startedMatch := false
-		for _, started := range p.StartedTools {
-			sc := started.Call()
-			sd := callDetail(sc)
-			sargs, _ := sd["arguments"].(map[string]any)
-			for _, done := range calls {
-				if callString(sc, "call_id") == callString(done.Call(), "call_id") &&
-					len(sargs) == 1 && fmt.Sprint(sargs["key"]) == key {
-					startedMatch = true
+		if profile.VerifyMCPDetail {
+			startedMatch := false
+			for _, started := range p.StartedTools {
+				sc := started.Call()
+				sd := callDetail(sc)
+				sargs, _ := sd["arguments"].(map[string]any)
+				for _, done := range calls {
+					if callString(sc, "call_id") == callString(done.Call(), "call_id") &&
+						len(sargs) == 1 && fmt.Sprint(sargs["key"]) == key {
+						startedMatch = true
+					}
 				}
 			}
-		}
-		if !startedMatch {
-			fail("%s: started MCP tool event missing matching call_id/arguments for key %q: started=%+v", p.Label, key, p.StartedTools)
-		}
-		eventResultOK := false
-		for _, c := range calls {
-			d := callDetail(c.Call())
-			if d == nil || callString(d, "server") != "test" || callString(d, "tool") != "get_value" {
-				continue
+			if !startedMatch {
+				fail("%s: started MCP tool event missing matching call_id/arguments for key %q: started=%+v", p.Label, key, p.StartedTools)
 			}
-			argsMap, _ := d["arguments"].(map[string]any)
-			if len(argsMap) != 1 || fmt.Sprint(argsMap["key"]) != key {
-				continue
+			eventResultOK := false
+			for _, c := range calls {
+				d := callDetail(c.Call())
+				if d == nil || callString(d, "server") != "test" || callString(d, "tool") != "get_value" {
+					continue
+				}
+				argsMap, _ := d["arguments"].(map[string]any)
+				if len(argsMap) != 1 || fmt.Sprint(argsMap["key"]) != key {
+					continue
+				}
+				rawRes, _ := d["result"].(string)
+				var parsed map[string]any
+				if json.Unmarshal([]byte(rawRes), &parsed) == nil &&
+					len(parsed) == 2 && fmt.Sprint(parsed["key"]) == key && fmt.Sprint(parsed["value"]) == "MCP_OK" {
+					eventResultOK = true
+				}
 			}
-			rawRes, _ := d["result"].(string)
-			var parsed map[string]any
-			if json.Unmarshal([]byte(rawRes), &parsed) == nil &&
-				len(parsed) == 2 && fmt.Sprint(parsed["key"]) == key && fmt.Sprint(parsed["value"]) == "MCP_OK" {
-				eventResultOK = true
+			if !eventResultOK {
+				fail("%s: completed MCP tool event missing expected server/tool/arguments/result for key %q: calls=%+v", p.Label, key, calls)
 			}
-		}
-		if !eventResultOK {
-			fail("%s: completed MCP tool event missing expected server/tool/arguments/result for key %q: calls=%+v", p.Label, key, calls)
 		}
 		served := false
 		for _, c := range readMCPCalls(mcpLog) {
@@ -822,7 +827,7 @@ func main() {
 		for _, a := range continued.Approvals {
 			if a.Decision.Decision == "rejected" {
 				anyRejected = true
-				if id, _ := a.Details[profile.ApprovalCallIDField].(string); id != "" {
+				if id := approvalCallID(a, profile.ApprovalCallIDField); id != "" {
 					rejected[id] = true
 				}
 			}
