@@ -198,7 +198,15 @@ jobs:
           BCN_HOST_VERSION: ${{ inputs.host-version }}
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" "github.com/yuchanns/bazaar-compute-node/cmd/bcn@${BCN_REF}"
+          # Build from a source checkout so any branch, tag, or commit works, including
+          # refs whose cmd/bcn module resolves the root module through go.work.
+          src="$RUNNER_TEMP/bcn-src"
+          rm -rf "$src"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
+          git -C "$src" fetch -q --depth 1 origin "$BCN_REF"
+          git -C "$src" checkout -q FETCH_HEAD
+          (cd "$src" && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" ./cmd/bcn)
           sudo install -m 0755 "$RUNNER_TEMP/bin/bcn" /usr/local/bin/bcn
           rm -f "$RUNNER_TEMP/bin/bcn"
           which bcn
