@@ -3,10 +3,10 @@ package bcnacceptance
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -16,56 +16,34 @@ import (
 	"time"
 )
 
-// AuditEvent mirrors a single event returned by BCN admin IPC events.since.
+// AuditEvent is one record of bcn's .audit service, as the node logs it.
 type AuditEvent struct {
-	Seq       int64          `json:"seq"`
-	RunID     string         `json:"runId"`
-	Type      string         `json:"type"`
-	AgentID   string         `json:"agentId"`
-	ActorID   string         `json:"actorId"`
-	PluginID  string         `json:"pluginId"`
-	Payload   map[string]any `json:"payload"`
-	CreatedAt int64          `json:"createdAt"`
+	ID           string          `json:"id"`
+	RunID        string          `json:"run_id"`
+	Seq          int64           `json:"sequence"`
+	Name         string          `json:"event_name"`
+	OccurredAtMs int64           `json:"occurred_at_ms"`
+	ObservedAtMs int64           `json:"observed_at_ms"`
+	Level        string          `json:"level"`
+	Context      map[string]any  `json:"context"`
+	Payload      map[string]any  `json:"-"`
+	RawPayload   json.RawMessage `json:"payload"`
+	Error        map[string]any  `json:"error,omitempty"`
 }
 
-// ReviewConversation mirrors a pending conversation returned by reviews.list.
-type ReviewConversation struct {
-	ID              string `json:"id"`
-	AgentID         string `json:"agentId"`
-	ChannelID       string `json:"channelId"`
-	Target          string `json:"target"`
-	ConversationKey string `json:"conversationKey"`
-	ProviderTarget  string `json:"providerTarget"`
-	Kind            string `json:"kind"`
-	ReviewStatus    string `json:"reviewStatus"`
+// Str returns a context or payload string field ("" when absent): context first.
+func (e AuditEvent) Str(key string) string {
+	if v, ok := e.Context[key].(string); ok {
+		return v
+	}
+	if v, ok := e.Payload[key].(string); ok {
+		return v
+	}
+	return ""
 }
 
-// InspectReport mirrors an entry returned by agents.inspect.
-type InspectReport struct {
-	AgentID   string `json:"agentId"`
-	HarnessID string `json:"harnessId"`
-	PluginID  string `json:"pluginId"`
-	Result    struct {
-		Available bool   `json:"available"`
-		Version   string `json:"version"`
-		Error     string `json:"error"`
-		Models    []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"models"`
-		Skills []struct {
-			Name string `json:"name"`
-		} `json:"skills"`
-		MCPServers []struct {
-			Name  string `json:"name"`
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-		} `json:"mcpServers"`
-	} `json:"result"`
-}
-
-// RunningBCN manages a live bcn run child process and its admin IPC channel.
+// RunningBCN is a `bcn run` child process. Its stderr carries the node's JSON log,
+// from which the audit events are read.
 type RunningBCN struct {
 	homeDir string
 	logPath string
@@ -77,9 +55,16 @@ type RunningBCN struct {
 	exited  bool
 	exitErr error
 	stopped bool
+
+	evMu   sync.Mutex
+	offset int64
+	tail   []byte
+	events []AuditEvent
 }
 
-// StartBCNNode launches `bcn --home <homeDir> run` and waits until admin IPC is ready.
+// StartBCNNode launches `bcn --home <homeDir> run`, logging to logPath, and waits until
+// its IPC endpoint is up. Write the configuration with WriteNodeConfig first so the
+// log is JSON.
 func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath string) (*RunningBCN, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir log dir: %w", err)
@@ -92,45 +77,44 @@ func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath st
 	cmd.Env = CleanEnv(extraEnv)
 	cmd.Stdout = lf
 	cmd.Stderr = lf
-
 	if err := cmd.Start(); err != nil {
 		_ = lf.Close()
 		return nil, fmt.Errorf("start bcn run: %w", err)
 	}
-	node := &RunningBCN{
-		homeDir: homeDir,
-		logPath: logPath,
-		cmd:     cmd,
-		logFile: lf,
-		done:    make(chan error, 1),
-	}
+	node := &RunningBCN{homeDir: homeDir, logPath: logPath, cmd: cmd, logFile: lf, done: make(chan error, 1)}
 	go func() {
 		err := cmd.Wait()
 		node.mu.Lock()
-		node.exited = true
-		node.exitErr = err
+		node.exited, node.exitErr = true, err
 		node.mu.Unlock()
 		node.done <- err
 	}()
 
 	deadline := time.Now().Add(45 * time.Second)
-	adminFile := filepath.Join(homeDir, "runtime", "admin-ipc.json")
 	for time.Now().Before(deadline) {
 		if exited, err := node.Exited(); exited {
-			raw, _ := os.ReadFile(logPath)
-			return nil, fmt.Errorf("bcn run exited before ready (%v):\n%s", err, string(raw))
+			return nil, fmt.Errorf("bcn run exited before ready (%v):\n%s", err, node.LogText())
 		}
-		raw, _ := os.ReadFile(logPath)
-		if bytes.Contains(raw, []byte("bcn ready")) {
-			if _, statErr := os.Stat(adminFile); statErr == nil {
-				return node, nil
-			}
+		if node.endpointReady() {
+			return node, nil
 		}
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	_ = node.Stop()
-	raw, _ := os.ReadFile(logPath)
-	return nil, fmt.Errorf("timed out waiting for bcn ready:\n%s", string(raw))
+	return nil, fmt.Errorf("timed out waiting for the bcn IPC endpoint:\n%s", node.LogText())
+}
+
+func (n *RunningBCN) endpointReady() bool {
+	if runtime.GOOS == "windows" {
+		// a named pipe has no file to look for; the first audit event shows the node runs
+		return len(n.Events()) > 0
+	}
+	conn, err := net.DialTimeout("unix", filepath.Join(n.homeDir, "bcn.sock"), time.Second)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // Exited reports whether the bcn process has already exited.
@@ -140,7 +124,7 @@ func (n *RunningBCN) Exited() (bool, error) {
 	return n.exited, n.exitErr
 }
 
-// PID returns the OS process ID of the running bcn daemon.
+// PID returns the OS process ID of the running bcn node.
 func (n *RunningBCN) PID() int {
 	if n.cmd != nil && n.cmd.Process != nil {
 		return n.cmd.Process.Pid
@@ -148,7 +132,7 @@ func (n *RunningBCN) PID() int {
 	return 0
 }
 
-// Stop gracefully shuts down the bcn process and closes its log handle.
+// Stop shuts the node down gracefully (SIGTERM; Kill on Windows) and closes its log.
 func (n *RunningBCN) Stop() error {
 	n.mu.Lock()
 	if n.stopped {
@@ -156,8 +140,7 @@ func (n *RunningBCN) Stop() error {
 		return nil
 	}
 	n.stopped = true
-	alreadyExited := n.exited
-	exitErr := n.exitErr
+	alreadyExited, exitErr := n.exited, n.exitErr
 	n.mu.Unlock()
 
 	var waitErr error
@@ -180,183 +163,201 @@ func (n *RunningBCN) Stop() error {
 			waitErr = <-n.done
 		}
 	}
+	n.Events() // read what the node logged while stopping
 	if n.logFile != nil {
 		_ = n.logFile.Close()
-	}
-	if runtime.GOOS == "windows" {
-		return nil
 	}
 	return waitErr
 }
 
-// LogText returns the full contents of the node log file.
+// LogText returns the node log written so far.
 func (n *RunningBCN) LogText() string {
 	raw, _ := os.ReadFile(n.logPath)
 	return string(raw)
 }
 
-// AdminCall invokes a method on BCN's control IPC endpoint.
-func (n *RunningBCN) AdminCall(method string, params any, resultOut any) error {
-	raw, err := os.ReadFile(filepath.Join(n.homeDir, "runtime", "admin-ipc.json"))
-	if err != nil {
-		return err
-	}
-	var ep struct {
-		Endpoint string `json:"endpoint"`
-		Token    string `json:"token"`
-	}
-	if err := json.Unmarshal(raw, &ep); err != nil {
-		return err
-	}
-	network := "unix"
-	if runtime.GOOS == "windows" {
-		network = "tcp"
-	}
-	conn, err := net.DialTimeout(network, ep.Endpoint, 5*time.Second)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-
-	innerParams := map[string]any{
-		"method": method,
-		"params": params,
-	}
-	rawParams, err := json.Marshal(innerParams)
-	if err != nil {
-		return err
-	}
-	reqLine, err := json.Marshal(map[string]any{
-		"token":  ep.Token,
-		"method": "control.call",
-		"params": json.RawMessage(rawParams),
-	})
-	if err != nil {
-		return err
-	}
-	if _, err := conn.Write(append(reqLine, '\n')); err != nil {
-		return err
-	}
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
-	if !sc.Scan() {
-		if err := sc.Err(); err != nil {
-			return err
-		}
-		return io.ErrUnexpectedEOF
-	}
-	var resp struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
-		return err
-	}
-	if resp.Error != nil {
-		return fmt.Errorf("ipc %s error (%s): %s", method, resp.Error.Code, resp.Error.Message)
-	}
-	if resultOut != nil && len(resp.Result) > 0 {
-		return json.Unmarshal(resp.Result, resultOut)
-	}
-	return nil
+// logLine is a phuslu/log JSON record; audit records are its message.
+type logLine struct {
+	Message   string `json:"message"`
+	Msg       string `json:"msg"`
+	Publisher string `json:"publisher"`
 }
 
-// EventsSince fetches audit events with seq > afterSeq.
-func (n *RunningBCN) EventsSince(afterSeq int64) ([]AuditEvent, error) {
-	var resp struct {
-		Events []AuditEvent `json:"events"`
-	}
-	if err := n.AdminCall("events.since", map[string]any{"afterSeq": afterSeq, "limit": 500}, &resp); err != nil {
-		return nil, err
-	}
-	return resp.Events, nil
-}
-
-// LastEventSeq returns the latest audit event sequence number (or 0 if none).
-func (n *RunningBCN) LastEventSeq() int64 {
-	evs, err := n.EventsSince(0)
-	if err != nil || len(evs) == 0 {
-		return 0
-	}
-	return evs[len(evs)-1].Seq
-}
-
-// WaitEvent polls until a matching audit event arrives or timeout elapses.
-func (n *RunningBCN) WaitEvent(timeout time.Duration, afterSeq int64, match func(AuditEvent) bool) (AuditEvent, error) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if exited, err := n.Exited(); exited {
-			return AuditEvent{}, fmt.Errorf("bcn exited while waiting for audit event: %v", err)
-		}
-		evs, err := n.EventsSince(afterSeq)
-		if err == nil {
-			for _, ev := range evs {
-				if match(ev) {
-					return ev, nil
+// Events reads the audit events the node has logged so far, in order.
+func (n *RunningBCN) Events() []AuditEvent {
+	n.evMu.Lock()
+	defer n.evMu.Unlock()
+	f, err := os.Open(n.logPath)
+	if err == nil {
+		if _, err := f.Seek(n.offset, 0); err == nil {
+			var buf bytes.Buffer
+			read, _ := buf.ReadFrom(f)
+			n.offset += read
+			data := append(n.tail, buf.Bytes()...)
+			end := bytes.LastIndexByte(data, '\n')
+			if end < 0 {
+				n.tail = data
+			} else {
+				n.tail = append([]byte(nil), data[end+1:]...)
+				sc := bufio.NewScanner(bytes.NewReader(data[:end+1]))
+				sc.Buffer(make([]byte, 64<<10), 64<<20)
+				for sc.Scan() {
+					if ev, ok := parseAuditLine(sc.Bytes()); ok {
+						n.events = append(n.events, ev)
+					}
 				}
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		_ = f.Close()
 	}
-	return AuditEvent{}, errors.New("timed out waiting for matching audit event")
+	return append([]AuditEvent(nil), n.events...)
 }
 
-// ListPendingReviews returns all pending review conversations for agentID.
-func (n *RunningBCN) ListPendingReviews(agentID string) ([]ReviewConversation, error) {
-	var resp struct {
-		Reviews []ReviewConversation `json:"reviews"`
+func parseAuditLine(line []byte) (AuditEvent, bool) {
+	var l logLine
+	if len(line) == 0 || line[0] != '{' || json.Unmarshal(line, &l) != nil || l.Publisher != "audit" {
+		return AuditEvent{}, false
 	}
-	if err := n.AdminCall("reviews.list", map[string]any{"agent": agentID, "status": "pending"}, &resp); err != nil {
+	msg := l.Message
+	if msg == "" {
+		msg = l.Msg
+	}
+	var ev AuditEvent
+	if json.Unmarshal([]byte(msg), &ev) != nil || ev.Name == "" {
+		return AuditEvent{}, false
+	}
+	if len(ev.RawPayload) > 0 && ev.RawPayload[0] == '{' {
+		_ = json.Unmarshal(ev.RawPayload, &ev.Payload)
+	}
+	return ev, true
+}
+
+// EventCount is how many audit events were logged so far; pass it to EventsSince.
+func (n *RunningBCN) EventCount() int { return len(n.Events()) }
+
+// EventsSince returns the audit events after the first count.
+func (n *RunningBCN) EventsSince(count int) []AuditEvent {
+	evs := n.Events()
+	if count >= len(evs) {
+		return nil
+	}
+	return evs[count:]
+}
+
+// WaitEvent waits up to timeout for an audit event after the first count that match
+// accepts.
+func (n *RunningBCN) WaitEvent(timeout time.Duration, count int, match func(AuditEvent) bool) (AuditEvent, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, ev := range n.EventsSince(count) {
+			if match(ev) {
+				return ev, nil
+			}
+		}
+		if exited, err := n.Exited(); exited {
+			return AuditEvent{}, fmt.Errorf("bcn exited (%v)", err)
+		}
+		if time.Now().After(deadline) {
+			return AuditEvent{}, errors.New("timed out waiting for audit event")
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+// DumpEventsToFile writes every audit event as JSON lines to path.
+func (n *RunningBCN) DumpEventsToFile(path string) {
+	f, err := os.Create(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	for _, ev := range n.Events() {
+		line, _ := json.Marshal(struct {
+			AuditEvent
+			Payload json.RawMessage `json:"payload"`
+		}{ev, ev.RawPayload})
+		_, _ = f.Write(append(line, '\n'))
+	}
+}
+
+// Remote calls service.method on the running node over its IPC socket, as `bcn agent`
+// does, and returns the decoded result.
+func (n *RunningBCN) Remote(service, method string, args ...any) (any, error) {
+	return RemoteCall(n.homeDir, service, method, args...)
+}
+
+// RemoteCall calls service.method on the node whose home is homeDir over its IPC
+// socket. Unix only: Windows nodes listen on a named pipe.
+func RemoteCall(homeDir, service, method string, args ...any) (any, error) {
+	if runtime.GOOS == "windows" {
+		return nil, errors.New("bcn IPC over named pipes is not supported by the acceptance runner")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", filepath.Join(homeDir, "bcn.sock"))
+	if err != nil {
+		return nil, fmt.Errorf("dial bcn IPC: %w", err)
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if args == nil {
+		args = []any{}
+	}
+	id := "acceptance-" + RandomHex(8)
+	frame, _ := json.Marshal(map[string]any{
+		"kind": "call", "id": id,
+		"request": map[string]any{"service": service, "method": method, "args": args},
+	})
+	if _, err := conn.Write(append(frame, '\n')); err != nil {
 		return nil, err
 	}
-	return resp.Reviews, nil
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 64<<10), 64<<20)
+	for sc.Scan() {
+		var rep struct {
+			ID       string `json:"id"`
+			Response struct {
+				Kind    string `json:"kind"`
+				Value   any    `json:"value"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(sc.Bytes(), &rep) != nil || rep.ID != id {
+			continue
+		}
+		if rep.Response.Kind == "error" {
+			return nil, fmt.Errorf("%s.%s: %s: %s", service, method, rep.Response.Type, rep.Response.Message)
+		}
+		return rep.Response.Value, nil
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%s.%s: connection closed without an answer", service, method)
 }
 
-// ApprovePendingReviews approves all pending conversations for agentID.
+// ApprovePendingReviews lets in every conversation of agentID still waiting for review
+// and reports how many it let in.
 func (n *RunningBCN) ApprovePendingReviews(agentID string) int {
-	revs, err := n.ListPendingReviews(agentID)
+	res, err := n.Remote("collaboration", "pending_contacts", agentID)
 	if err != nil {
 		return 0
 	}
+	targets, _ := res.([]any)
 	approved := 0
-	for _, r := range revs {
-		if err := n.AdminCall("reviews.decide", map[string]any{
-			"agentId":        agentID,
-			"conversationId": r.ID,
-			"decision":       "approved",
-		}, nil); err == nil {
+	for _, t := range targets {
+		target, _ := t.(map[string]any)
+		thread, _ := target["thread_id"].(string)
+		if thread == "" {
+			continue
+		}
+		if _, err := n.Remote("collaboration", "review_contact", thread, "approved"); err == nil {
 			approved++
 		}
 	}
 	return approved
-}
-
-// DumpEventsToFile writes all captured audit events to path as JSONL.
-func (n *RunningBCN) DumpEventsToFile(path string) {
-	evs, err := n.EventsSince(0)
-	if err != nil {
-		return
-	}
-	var buf bytes.Buffer
-	for _, ev := range evs {
-		b, _ := json.Marshal(ev)
-		buf.Write(b)
-		buf.WriteByte('\n')
-	}
-	_ = os.WriteFile(path, buf.Bytes(), 0o644)
-}
-
-// InspectHarnesses invokes online agents.inspect for agentID.
-func (n *RunningBCN) InspectHarnesses(agentID string) ([]InspectReport, error) {
-	var resp struct {
-		Inspections []InspectReport `json:"inspections"`
-	}
-	if err := n.AdminCall("agents.inspect", map[string]any{"agent": agentID, "refresh": true}, &resp); err != nil {
-		return nil, err
-	}
-	return resp.Inspections, nil
 }

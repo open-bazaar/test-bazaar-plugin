@@ -24,7 +24,7 @@ func main() {
 	if err != nil {
 		fatal("parse manifest: %v", err)
 	}
-	fmt.Printf("Manifest: id=%s version=%s kind=%s entry=%s\n", manifest.ID, manifest.Version, manifest.Kind, manifest.Entry)
+	fmt.Printf("Manifest: name=%s version=%s kind=%s main=%s\n", manifest.Name, manifest.Version, manifest.Kind, manifest.Main)
 
 	bcnBin, err := bcnacceptance.ResolveBCNBin(*bcnBinFlag)
 	if err != nil {
@@ -37,7 +37,7 @@ func main() {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	zipPath := filepath.Join(tmpDir, manifest.ID+".zip")
+	zipPath := filepath.Join(tmpDir, "plugin.zip")
 	files, err := bcnacceptance.PackagePluginDir(absPluginDir, zipPath)
 	if err != nil {
 		fatal("package plugin: %v", err)
@@ -48,7 +48,7 @@ func main() {
 
 	hasManifest := false
 	hasEntry := false
-	entryPosix := filepath.ToSlash(manifest.Entry)
+	entryPosix := manifest.Main
 	for _, f := range files {
 		if f == "plugin.toml" {
 			hasManifest = true
@@ -64,26 +64,32 @@ func main() {
 		fatal("plugin.toml missing from packaged zip: %v", files)
 	}
 	if !hasEntry {
-		fatal("entry %q missing from packaged zip: %v", entryPosix, files)
+		fatal("main %q missing from packaged zip: %v", entryPosix, files)
 	}
 	fmt.Printf("Packaged %d files cleanly into %s\n", len(files), filepath.Base(zipPath))
 
 	homeDir := filepath.Join(tmpDir, "home")
-	insp, err := bcnacceptance.InstallPluginZip(bcnBin, homeDir, zipPath)
+	out, err := bcnacceptance.InstallPluginZip(bcnBin, homeDir, zipPath)
 	if err != nil {
-		fatal("install plugin zip: %v", err)
+		fatal("bcn plugin install: %v", err)
 	}
-	if !strings.Contains(insp, manifest.ID) {
-		fatal("bcn plugin inspect output missing plugin id %q:\n%s", manifest.ID, insp)
-	}
+	fmt.Print(out)
 	listOut, err := bcnacceptance.RunBCN(bcnBin, homeDir, nil, "plugin", "list")
 	if err != nil {
 		fatal("bcn plugin list: %v", err)
 	}
-	if !strings.Contains(listOut, manifest.ID) {
-		fatal("bcn plugin list missing installed plugin %q:\n%s", manifest.ID, listOut)
+	if !strings.Contains(listOut, manifest.Name) || !strings.Contains(listOut, manifest.Version) {
+		fatal("bcn plugin list misses %s %s:\n%s", manifest.Name, manifest.Version, listOut)
 	}
-	fmt.Printf("Verified inspect + install + list for %s (%s)\n", manifest.ID, manifest.Version)
+	showOut, err := bcnacceptance.RunBCN(bcnBin, homeDir, nil, "plugin", "show", manifest.Name)
+	if err != nil {
+		fatal("bcn plugin show: %v", err)
+	}
+	if !strings.Contains(showOut, manifest.Name+" "+manifest.Version+" ("+manifest.Kind+")") {
+		fatal("bcn plugin show misses %s %s (%s):\n%s", manifest.Name, manifest.Version, manifest.Kind, showOut)
+	}
+	fmt.Print(showOut)
+	fmt.Printf("Verified install + list + show for %s %s\n", manifest.Name, manifest.Version)
 }
 
 func fatal(format string, args ...any) {

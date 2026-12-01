@@ -4,43 +4,52 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestParsePluginManifestAndPackaging(t *testing.T) {
 	dir := t.TempDir()
-	manifest := `id = "harness-demo"
-name = "Demo Harness"
+	manifest := `name = "demo"
 version = "0.4.0-rc.1"
 kind = "harness"
-main = "index.lua"
-min_host_version = "0.4.0-rc.1"
+main = "main.lua"
+description = "Demo harness"
 
 [permissions]
 exec = ["demo"]
+env = ["api_key"]
+
+[options.api_key]
+type = "string"
+write_only = true
 `
-	if err := os.WriteFile(filepath.Join(dir, "plugin.toml"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
+	write := func(rel, data string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index.lua"), []byte("return {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# docs\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tests", "acceptance.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write("plugin.toml", manifest)
+	write("main.lua", "return {}\n")
+	write("README.md", "# docs\n")
+	write("tests/acceptance.json", "{}\n")
 
 	m, err := ParsePluginManifest(dir)
 	if err != nil {
 		t.Fatalf("ParsePluginManifest: %v", err)
 	}
-	if m.ID != "harness-demo" || m.Kind != "harness" || m.Version != "0.4.0-rc.1" || m.Entry != "index.lua" {
+	if m.Name != "demo" || m.Kind != "harness" || m.Version != "0.4.0-rc.1" || m.Main != "main.lua" {
 		t.Fatalf("unexpected manifest: %+v", m)
+	}
+	if !m.Options["api_key"].WriteOnly {
+		t.Fatalf("options not decoded: %+v", m.Options)
 	}
 
 	zipPath := filepath.Join(t.TempDir(), "demo.zip")
@@ -48,9 +57,78 @@ exec = ["demo"]
 	if err != nil {
 		t.Fatalf("PackagePluginDir: %v", err)
 	}
-	want := []string{"index.lua", "plugin.toml"}
+	want := []string{"main.lua", "plugin.toml"}
 	if !reflect.DeepEqual(files, want) {
 		t.Fatalf("packaged files = %v, want %v", files, want)
+	}
+}
+
+func TestParseManifestRefusals(t *testing.T) {
+	for name, tc := range map[string]struct{ manifest, want string }{
+		"old id field":      {"id = \"x\"\nname = \"x\"\nversion = \"1.0.0\"\nkind = \"harness\"\nmain = \"main.lua\"\n", "unknown key id"},
+		"bad name":          {"name = \"X\"\nversion = \"1.0.0\"\nkind = \"harness\"\nmain = \"main.lua\"\n", "name"},
+		"bad kind":          {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"tool\"\nmain = \"main.lua\"\n", "kind"},
+		"main not lua":      {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"harness\"\nmain = \"index.js\"\n", "main"},
+		"channel exec":      {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"channel\"\nmain = \"main.lua\"\n[permissions]\nexec = [\"sh\"]\n", "cannot ask for exec"},
+		"env not an option": {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"harness\"\nmain = \"main.lua\"\n[permissions]\nenv = [\"token\"]\n", "env \"token\""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseManifest([]byte(tc.manifest))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFixtureManifests(t *testing.T) {
+	for _, dir := range []string{"channel", "harness"} {
+		m, err := ParsePluginManifest(filepath.Join("..", "..", "fixtures", dir))
+		if err != nil {
+			t.Fatalf("fixtures/%s: %v", dir, err)
+		}
+		if m.Kind != dir {
+			t.Fatalf("fixtures/%s kind = %s", dir, m.Kind)
+		}
+	}
+}
+
+func TestWriteHarnessNodeConfig(t *testing.T) {
+	home := t.TempDir()
+	if err := WriteHarnessNodeConfig(home, "assistant", "codex", "http://127.0.0.1:1", "danger-full-access", 2,
+		map[string]any{"model": "m", "api_key": "k", "unset": nil}); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Logging map[string]any
+		Agents  []NodeAgent
+	}
+	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Logging["format"] != "json" || len(doc.Agents) != 1 {
+		t.Fatalf("doc = %+v", doc)
+	}
+	a := doc.Agents[0]
+	if a.ID != "assistant" || a.Mode != "session" || a.Sandbox != "danger-full-access" || a.IdleTimeout != 2 {
+		t.Fatalf("agent = %+v", a)
+	}
+	if a.Channel[0]["kind"] != FixtureChannel || a.Channel[0]["server"] != "http://127.0.0.1:1" {
+		t.Fatalf("channel = %+v", a.Channel)
+	}
+	if h := a.Harness[0]; h["kind"] != "codex" || h["model"] != "m" || h["api_key"] != "k" || h["unset"] != nil {
+		t.Fatalf("harness = %+v", h)
+	}
+}
+
+func TestParseAuditLine(t *testing.T) {
+	line := `{"time":"2026-12-01T00:00:00Z","level":"info","message":"{\"context\":{\"session_id\":\"s1\"},\"event_name\":\"harness.completed\",\"payload\":{\"session_id\":\"s1\",\"payload\":{\"type\":\"completed\"}},\"sequence\":7}","publisher":"audit"}`
+	ev, ok := parseAuditLine([]byte(line))
+	if !ok || ev.Name != "harness.completed" || ev.Seq != 7 || ev.Str("session_id") != "s1" {
+		t.Fatalf("ev = %+v ok=%v", ev, ok)
+	}
+	if _, ok := parseAuditLine([]byte(`{"level":"info","message":"hello","publisher":"agent"}`)); ok {
+		t.Fatal("a non-audit log line parsed as an audit event")
 	}
 }
 

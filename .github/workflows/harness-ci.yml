@@ -206,7 +206,7 @@ jobs:
           git -C "$src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
           git -C "$src" fetch -q --depth 1 origin "$BCN_REF"
           git -C "$src" checkout -q FETCH_HEAD
-          (cd "$src" && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" ./cmd/bcn)
+          (cd "$src" && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.version=${BCN_HOST_VERSION}" ./cmd/bcn)
           sudo install -m 0755 "$RUNNER_TEMP/bin/bcn" /usr/local/bin/bcn
           rm -f "$RUNNER_TEMP/bin/bcn"
           which bcn

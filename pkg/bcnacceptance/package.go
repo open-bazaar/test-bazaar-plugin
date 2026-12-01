@@ -2,11 +2,9 @@ package bcnacceptance
 
 import (
 	"archive/zip"
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -15,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -39,111 +36,9 @@ var excludedTopLevel = map[string]bool{
 }
 
 var (
-	readmeRe       = regexp.MustCompile(`(?i)^README(?:\.[^.]+)?\.md$`)
-	ansiRe         = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-	approvalHashRe = regexp.MustCompile(`Approval Hash:?\s+([0-9a-f]{64})`)
+	readmeRe = regexp.MustCompile(`(?i)^README(?:\.[^.]+)?\.md$`)
+	ansiRe   = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 )
-
-// PluginManifest holds top-level metadata parsed from plugin.toml.
-type PluginManifest struct {
-	ID             string
-	Name           string
-	Version        string
-	Kind           string
-	Entry          string
-	MinHostVersion string
-}
-
-// ParsePluginManifest reads top-level string fields from plugin.toml.
-func ParsePluginManifest(pluginDir string) (PluginManifest, error) {
-	path := filepath.Join(pluginDir, "plugin.toml")
-	f, err := os.Open(path)
-	if err != nil {
-		return PluginManifest{}, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	var m PluginManifest
-	inSection := false
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			inSection = true
-			continue
-		}
-		if inSection {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(k)
-		val := strings.TrimSpace(v)
-		// Strip trailing inline comment outside quotes.
-		if strings.HasPrefix(val, `"`) {
-			if unq, err := strconv.Unquote(extractQuoted(val)); err == nil {
-				val = unq
-			}
-		} else if strings.HasPrefix(val, `'`) {
-			if end := strings.IndexByte(val[1:], '\''); end >= 0 {
-				val = val[1 : end+1]
-			}
-		}
-		switch key {
-		case "id":
-			m.ID = val
-		case "name":
-			m.Name = val
-		case "version":
-			m.Version = val
-		case "kind":
-			m.Kind = val
-		case "main", "entry":
-			m.Entry = val
-		case "min_host_version":
-			m.MinHostVersion = val
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return PluginManifest{}, fmt.Errorf("scan %s: %w", path, err)
-	}
-	if m.ID == "" {
-		return PluginManifest{}, fmt.Errorf("%s missing top-level id", path)
-	}
-	if m.Kind == "" {
-		return PluginManifest{}, fmt.Errorf("%s missing top-level kind", path)
-	}
-	if m.Version == "" {
-		return PluginManifest{}, fmt.Errorf("%s missing top-level version", path)
-	}
-	if m.Entry == "" {
-		return PluginManifest{}, fmt.Errorf("%s missing top-level main", path)
-	}
-	return m, nil
-}
-
-func extractQuoted(s string) string {
-	escaped := false
-	for i := 1; i < len(s); i++ {
-		if escaped {
-			escaped = false
-			continue
-		}
-		if s[i] == '\\' {
-			escaped = true
-			continue
-		}
-		if s[i] == '"' {
-			return s[:i+1]
-		}
-	}
-	return s
-}
 
 // IsExcludedRel reports whether relPosix is excluded from a plugin.zip package.
 func IsExcludedRel(relPosix string) bool {
@@ -311,6 +206,19 @@ func CleanEnv(extra map[string]string) []string {
 			strings.HasPrefix(ku, "GOOGLE_") {
 			continue
 		}
+		if ku == "PATH" {
+			_, v, _ := strings.Cut(kv, "=")
+			var kept []string
+			for _, seg := range filepath.SplitList(v) {
+				norm := filepath.ToSlash(filepath.Clean(seg))
+				if strings.HasSuffix(norm, "/.bcn/bin") || norm == ".bcn/bin" {
+					continue
+				}
+				kept = append(kept, seg)
+			}
+			out = append(out, k+"="+strings.Join(kept, string(os.PathListSeparator)))
+			continue
+		}
 		out = append(out, kv)
 	}
 	out = append(out, "NO_COLOR=1")
@@ -335,60 +243,10 @@ func RunBCN(bcnBin, homeDir string, extraEnv map[string]string, args ...string) 
 	return plain, nil
 }
 
-// InstallPluginZip inspects and installs a packaged plugin.zip with its approval hash.
+// InstallPluginZip installs a packaged plugin.zip with `bcn plugin install --approve`,
+// approving the permissions its manifest asks for, and returns what bcn printed.
 func InstallPluginZip(bcnBin, homeDir, zipPath string) (string, error) {
-	insp, err := RunBCN(bcnBin, homeDir, nil, "plugin", "inspect", "--dry-run", zipPath)
-	if err != nil {
-		return "", err
-	}
-	m := approvalHashRe.FindStringSubmatch(insp)
-	if len(m) != 2 {
-		return insp, fmt.Errorf("could not parse Approval Hash from bcn plugin inspect:\n%s", insp)
-	}
-	if _, err := RunBCN(bcnBin, homeDir, nil, "plugin", "install", zipPath, "--approve-hash", m[1]); err != nil {
-		return insp, err
-	}
-	return insp, nil
-}
-
-// ReceiptOverrides allows tests to inject local overrides into receipts.json.
-type ReceiptOverrides struct {
-	ExecOverrides map[string]string `json:"execOverrides,omitempty"`
-	Network       []string          `json:"network,omitempty"`
-	PrivateHosts  []string          `json:"privateHosts,omitempty"`
-}
-
-// PatchReceiptOverrides updates overrides for pluginID in homeDir/plugins/receipts.json.
-func PatchReceiptOverrides(homeDir, pluginID string, ov ReceiptOverrides) error {
-	receiptsPath := filepath.Join(homeDir, "plugins", "receipts.json")
-	raw, err := os.ReadFile(receiptsPath)
-	if err != nil {
-		return fmt.Errorf("read receipts.json: %w", err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("parse receipts.json: %w", err)
-	}
-	receipts, ok := doc["receipts"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("receipts.json missing receipts map")
-	}
-	rec, ok := receipts[pluginID].(map[string]any)
-	if !ok {
-		return fmt.Errorf("receipts.json missing plugin %q", pluginID)
-	}
-	ovBytes, _ := json.Marshal(ov)
-	var ovMap map[string]any
-	_ = json.Unmarshal(ovBytes, &ovMap)
-	rec["overrides"] = ovMap
-	updated, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal receipts.json: %w", err)
-	}
-	if err := os.WriteFile(receiptsPath, append(updated, '\n'), 0o600); err != nil {
-		return fmt.Errorf("write receipts.json: %w", err)
-	}
-	return nil
+	return RunBCN(bcnBin, homeDir, nil, "plugin", "install", zipPath, "--approve")
 }
 
 // RandomHex generates n random bytes formatted as lowercase hex.
@@ -413,4 +271,16 @@ func ArtifactDir(base, subdir string) (string, error) {
 		return "", fmt.Errorf("mkdir artifact dir %s: %w", dir, err)
 	}
 	return dir, nil
+}
+
+// RandomUUID generates a random RFC 4122 version 4 UUID.
+func RandomUUID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }

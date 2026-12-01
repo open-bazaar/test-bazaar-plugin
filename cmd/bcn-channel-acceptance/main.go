@@ -31,7 +31,7 @@ func main() {
 		fatal("parse manifest: %v", err)
 	}
 	if manifest.Kind != "channel" {
-		fatal("plugin %s has kind=%q, expected channel", manifest.ID, manifest.Kind)
+		fatal("plugin %s has kind=%q, expected channel", manifest.Name, manifest.Kind)
 	}
 
 	bcnBin, err := bcnacceptance.ResolveBCNBin(*bcnBinFlag)
@@ -52,7 +52,7 @@ func main() {
 	}
 	fixtureHarnessDir := filepath.Join(repoRoot, "fixtures", "harness")
 
-	artDir, err := bcnacceptance.ArtifactDir(*artifactsFlag, manifest.ID+"-e2e")
+	artDir, err := bcnacceptance.ArtifactDir(*artifactsFlag, manifest.Name+"-e2e")
 	if err != nil {
 		fatal("%v", err)
 	}
@@ -61,7 +61,7 @@ func main() {
 		"BCN_BIN="+bcnBin,
 		"BCN_REQUIRE_LIVE_E2E=1",
 		"BCN_CHANNEL_PLUGIN_DIR="+absPluginDir,
-		"BCN_CHANNEL_PLUGIN_ID="+manifest.ID,
+		"BCN_CHANNEL_PLUGIN_NAME="+manifest.Name,
 		"BCN_FIXTURE_HARNESS_DIR="+fixtureHarnessDir,
 		"BCN_SKIP_SCENARIOS="+strings.TrimSpace(*skipFlag),
 		"BCN_E2E_ARTIFACTS="+artDir,
@@ -88,7 +88,7 @@ func main() {
 	if err := cmd.Run(); err != nil {
 		fatal("channel acceptance driver failed: %v", err)
 	}
-	fmt.Printf("PASS: %s channel acceptance succeeded\n", manifest.ID)
+	fmt.Printf("PASS: %s channel acceptance succeeded\n", manifest.Name)
 }
 
 func fatal(format string, args ...any) {

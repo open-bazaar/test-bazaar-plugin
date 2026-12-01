@@ -1,5 +1,5 @@
 name: 'Test Bazaar Compute Plugin (Offline)'
-description: 'Validate plugin.toml, deterministic plugin.zip packaging, bcn plugin inspect/install, and optional plugin-owned offline tests across Linux, macOS, and Windows.'
+description: 'Validate plugin.toml, deterministic plugin.zip packaging, bcn plugin install/list/show, and optional plugin-owned offline tests across Linux, macOS, and Windows.'
 author: 'open-bazaar'
 branding:
   icon: 'check-circle'
@@ -65,7 +65,7 @@ runs:
         git -C "$src" remote add origin https://github.com/yuchanns/bazaar-compute-node.git
         git -C "$src" fetch -q --depth 1 origin "$BCN_REF"
         git -C "$src" checkout -q FETCH_HEAD
-        (cd "$src" && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.HostVersion=${BCN_HOST_VERSION}" ./cmd/bcn)
+        (cd "$src" && GOBIN="$RUNNER_TEMP/bin" go install -ldflags "-X main.version=${BCN_HOST_VERSION}" ./cmd/bcn)
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/bin/bcn" --version
 
