@@ -2,10 +2,12 @@ package bcnacceptance
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/BurntSushi/toml"
 )
@@ -19,6 +21,7 @@ type PluginManifest struct {
 	Description string                  `toml:"description"`
 	Permissions PluginPermissions       `toml:"permissions"`
 	Options     map[string]PluginOption `toml:"options"`
+	Locales     map[string]string       `toml:"locales"`
 }
 
 // PluginPermissions are what a package asks to do.
@@ -60,8 +63,10 @@ func ParsePluginManifest(pluginDir string) (PluginManifest, error) {
 	if err != nil {
 		return m, err
 	}
-	if _, err := os.Stat(filepath.Join(pluginDir, filepath.FromSlash(m.Main))); err != nil {
-		return m, fmt.Errorf("plugin.toml: main %s is not in the plugin directory", m.Main)
+	if m.Main != "" {
+		if _, err := os.Stat(filepath.Join(pluginDir, filepath.FromSlash(m.Main))); err != nil {
+			return m, fmt.Errorf("plugin.toml: main %s is not in the plugin directory", m.Main)
+		}
 	}
 	return m, nil
 }
@@ -82,10 +87,17 @@ func ParseManifest(data []byte) (PluginManifest, error) {
 		return m, fmt.Errorf("plugin.toml: name %q must be lower case letters, digits and hyphens", m.Name)
 	case !semverPattern.MatchString(m.Version):
 		return m, fmt.Errorf("plugin.toml: version %q is not semantic", m.Version)
-	case m.Kind != "channel" && m.Kind != "harness" && m.Kind != "starlink":
-		return m, fmt.Errorf("plugin.toml: kind %q is not channel, harness or starlink", m.Kind)
-	case m.Main == "" || path.Clean(m.Main) != m.Main || path.IsAbs(m.Main) || m.Main == ".." || path.Ext(m.Main) != ".lua":
+	case !slices.Contains([]string{"channel", "harness", "starlink", "locale"}, m.Kind):
+		return m, fmt.Errorf("plugin.toml: kind %q is not channel, harness, starlink or locale", m.Kind)
+	case m.Kind == "locale" && (m.Main != "" || len(m.Locales) == 0 || len(m.Options) != 0):
+		return m, fmt.Errorf("plugin.toml: locale packages require catalogs and cannot declare main or options")
+	case m.Kind != "locale" && (!fs.ValidPath(m.Main) || path.Ext(m.Main) != ".lua"):
 		return m, fmt.Errorf("plugin.toml: main %q must be a .lua file in the package", m.Main)
+	}
+	for _, name := range m.Locales {
+		if !fs.ValidPath(name) || path.Ext(name) != ".json" {
+			return m, fmt.Errorf("plugin.toml: locale %q must be a JSON file in the package", name)
+		}
 	}
 	for _, field := range m.Permissions.Env {
 		if _, ok := m.Options[field]; !ok {
@@ -95,6 +107,9 @@ func ParseManifest(data []byte) (PluginManifest, error) {
 	p := m.Permissions
 	refuse := func(name string) error {
 		return fmt.Errorf("plugin.toml: a %s plugin cannot ask for %s", m.Kind, name)
+	}
+	if m.Kind == "locale" && (len(p.Network)+len(p.PrivateHosts)+len(p.Exec)+len(p.FSRead)+len(p.Env)+len(p.HostAPI) > 0 || p.Attachments) {
+		return m, refuse("permissions")
 	}
 	if m.Kind != "harness" {
 		switch {

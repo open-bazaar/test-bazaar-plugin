@@ -63,7 +63,7 @@ func main() {
 	if !hasManifest {
 		fatal("plugin.toml missing from packaged zip: %v", files)
 	}
-	if !hasEntry {
+	if manifest.Main != "" && !hasEntry {
 		fatal("main %q missing from packaged zip: %v", entryPosix, files)
 	}
 	fmt.Printf("Packaged %d files cleanly into %s\n", len(files), filepath.Base(zipPath))
