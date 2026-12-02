@@ -121,3 +121,56 @@ func TestApprovalCallIDPaths(t *testing.T) {
 		t.Fatalf("toolCall.toolCallId = %q", got)
 	}
 }
+
+func TestVerifyAuditInvariantsAllowsStructuredOtherDetailAndRejectsNonStringCommandOutput(t *testing.T) {
+	profile := HarnessProfile{CommandDetailMode: "output_on_complete"}
+	okEvents := []bcnacceptance.AuditEvent{
+		makeAudit("harness.tool.completed", 1000, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{
+				"type": "tool.completed",
+				"call": map[string]any{
+					"call_id": "c1", "name": "write_file",
+					"detail": map[string]any{
+						"kind":   "other",
+						"output": map[string]any{"path": "hello.txt", "written": true},
+					},
+				},
+			},
+		}),
+		makeAudit("harness.tool.completed", 1010, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{
+				"type": "tool.completed",
+				"call": map[string]any{
+					"call_id": "c2", "name": "run_command",
+					"detail": map[string]any{
+						"kind":    "command",
+						"command": "echo hi",
+						"output":  "hi\n",
+					},
+				},
+			},
+		}),
+	}
+	if err := verifyAuditInvariants(okEvents, profile); err != nil {
+		t.Fatalf("expected structured other detail to pass, got %v", err)
+	}
+
+	badCommand := []bcnacceptance.AuditEvent{
+		makeAudit("harness.tool.completed", 1020, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{
+				"type": "tool.completed",
+				"call": map[string]any{
+					"call_id": "c3", "name": "run_command",
+					"detail": map[string]any{
+						"kind":    "command",
+						"command": "echo hi",
+						"output":  map[string]any{"raw": "hi"},
+					},
+				},
+			},
+		}),
+	}
+	if err := verifyAuditInvariants(badCommand, profile); err == nil || !strings.Contains(err.Error(), "command detail") {
+		t.Fatalf("expected non-string command output to fail, got %v", err)
+	}
+}

@@ -29,18 +29,24 @@ type turnAuditEnvelope struct {
 		Type  string `json:"type"`
 		Model string `json:"model"`
 		Call  *struct {
-			CallID     string  `json:"call_id"`
-			Name       string  `json:"name"`
-			DurationMs *int64  `json:"duration_ms"`
-			Detail     *struct {
-				Kind     string  `json:"kind"`
-				Command  string  `json:"command"`
-				CWD      string  `json:"cwd"`
-				Output   *string `json:"output"`
-				ExitCode *int64  `json:"exit_code"`
-			} `json:"detail"`
+			CallID     string          `json:"call_id"`
+			Name       string          `json:"name"`
+			DurationMs *int64          `json:"duration_ms"`
+			Detail     json.RawMessage `json:"detail"`
 		} `json:"call"`
 	} `json:"payload"`
+}
+
+type detailKindEnvelope struct {
+	Kind string `json:"kind"`
+}
+
+type commandDetailPayload struct {
+	Kind     string  `json:"kind"`
+	Command  string  `json:"command"`
+	CWD      string  `json:"cwd"`
+	Output   *string `json:"output"`
+	ExitCode *int64  `json:"exit_code"`
 }
 
 // approvalCallID resolves the tool call id from an approval record according to field:
@@ -149,8 +155,18 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 			if err := json.Unmarshal(ev.RawPayload, &env); err != nil {
 				return fmt.Errorf("invalid %s payload: %w", ev.Name, err)
 			}
-			if env.Payload.Call != nil && env.Payload.Call.Detail != nil && env.Payload.Call.Detail.Kind == "command" {
-				d := env.Payload.Call.Detail
+			if env.Payload.Call != nil && len(env.Payload.Call.Detail) > 0 && string(env.Payload.Call.Detail) != "null" {
+				var dk detailKindEnvelope
+				if err := json.Unmarshal(env.Payload.Call.Detail, &dk); err != nil {
+					return fmt.Errorf("invalid %s detail: %w", ev.Name, err)
+				}
+				if dk.Kind != "command" {
+					continue
+				}
+				var d commandDetailPayload
+				if err := json.Unmarshal(env.Payload.Call.Detail, &d); err != nil {
+					return fmt.Errorf("invalid %s command detail: %w", ev.Name, err)
+				}
 				completed := ev.Name == "harness.tool.completed"
 				switch profile.CommandDetailMode {
 				case "exit_and_cwd":
