@@ -151,7 +151,7 @@ func (r *suite) run() {
 		}
 	})
 	r.rootMarker = marker()
-	r.start(false)
+	r.start(false, "env")
 	r.target = r.d.Root
 	if r.opening == "topic" {
 		r.target = r.d.Topic
@@ -170,7 +170,7 @@ func (r *suite) run() {
 	_, err = bcnacceptance.RunBCN(r.bin, r.home, nil, "agent", "review", "approve", ev.Str("thread_id"))
 	r.check(err)
 	if r.d.ProactiveTopic {
-		r.send(r.d.Root, Outgoing{Text: r.rootMarker + " second"})
+		r.send(r.d.Root, Outgoing{Text: "Open acceptance conversation " + bcnacceptance.RandomHex(6)})
 		post := r.wait(r.d.Root, func(m Message) bool { return m.Text == r.rootMarker+" post" })
 		r.target = post.Target
 		if r.target.ID == r.d.Root.ID {
@@ -216,25 +216,23 @@ func (r *suite) run() {
 	if (r.enabled["quote"] && !r.skip["quote"]) || (r.enabled["quote-backfill"] && !r.skip["quote-backfill"]) {
 		original = r.send(r.target, Outgoing{Text: quoteText})
 	}
-	r.start(true)
+	r.start(r.enabled["direct-secret"] && !r.skip["direct-secret"], "restart")
 	r.step("direct-secret", func() { r.reply(r.target) })
 	for _, name := range []string{"quote", "quote-backfill"} {
 		r.step(name, func() { r.quote(original, quoteText, name == "quote-backfill") })
 	}
 	r.step("card-display", r.card)
-	r.stop("direct")
+	r.stop("restart")
 }
 
-func (r *suite) start(direct bool) {
+func (r *suite) start(direct bool, label string) {
 	opts := map[string]any{}
 	for k, v := range r.d.Options {
 		opts[k] = v
 	}
 	env := map[string]string{}
-	label := "env"
 	if direct {
 		opts[r.d.SecretOption] = r.d.Secret
-		label = "direct"
 	} else {
 		opts[r.d.SecretOption+"_env"] = r.d.SecretEnv
 		env[r.d.SecretEnv] = r.d.Secret
