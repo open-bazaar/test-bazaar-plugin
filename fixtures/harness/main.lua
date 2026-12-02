@@ -16,6 +16,7 @@ local SECTIONS = 80
 local IS_WINDOWS = bcn.dirsep == "\\"
 
 local sessions = {}
+local root_post_marker = ""
 
 local function is_hex(b)
 	return b ~= nil and ((b >= 48 and b <= 57) or (b >= 97 and b <= 102))
@@ -280,6 +281,11 @@ end
 local function answer(session, msg, quoted)
 	local mark, at = marker(msg.body)
 	if mark == nil then
+		-- An approved topic root can wake the harness before a bot can be mentioned.
+		-- Post threads have " · " in their target label; DMs do not start with "#".
+		if root_post_marker ~= "" and starts(msg.target, 1, "#") and find(msg.target, " · ", 1, true) == nil then
+			send(session, msg.target, root_post_marker .. " post")
+		end
 		return
 	end
 	local body = msg.body
@@ -381,7 +387,8 @@ local function run_turn(session, turn, stream_id)
 end
 
 bcn.start {
-	start = function()
+	start = function(_, options)
+		root_post_marker = options.root_post_marker or ""
 		return { quota = false }
 	end,
 	inspect = function()

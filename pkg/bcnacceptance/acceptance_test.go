@@ -1,9 +1,11 @@
 package bcnacceptance
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +78,57 @@ func TestParseManifestRefusals(t *testing.T) {
 			_, err := ParseManifest([]byte(tc.manifest))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCatalogPackages(t *testing.T) {
+	for _, kind := range []string{"channel", "harness", "starlink", "locale"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			manifest := fmt.Sprintf("name = \"demo\"\nversion = \"1.0.0\"\nkind = %q\n", kind)
+			files := map[string]string{"en.json": `{"hello":"Hello"}`}
+			if kind != "locale" {
+				manifest += "main = \"main.lua\"\n"
+				files["main.lua"] = "return {}\n"
+			}
+			files["plugin.toml"] = manifest + "[locales]\nen = \"en.json\"\n"
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, err := ParsePluginManifest(dir)
+			if err != nil || m.Locales["en"] != "en.json" {
+				t.Fatalf("manifest = %+v, err = %v", m, err)
+			}
+			packaged, err := PackagePluginDir(dir, filepath.Join(t.TempDir(), "plugin.zip"))
+			if err != nil || len(packaged) != len(files) {
+				t.Fatalf("packaged = %v, err = %v", packaged, err)
+			}
+			for name := range files {
+				if !slices.Contains(packaged, name) {
+					t.Fatalf("package missing %s", name)
+				}
+			}
+		})
+	}
+}
+
+func TestLocaleManifestRefusals(t *testing.T) {
+	base := "name = \"demo\"\nversion = \"1.0.0\"\nkind = \"locale\"\n"
+	catalog := "[locales]\nen = \"en.json\"\n"
+	for name, extra := range map[string]string{
+		"no catalogs": "",
+		"main":        "main = \"main.lua\"\n" + catalog,
+		"options":     catalog + "[options.token]\ntype = \"string\"\n",
+		"permissions": catalog + "[permissions]\nnetwork = [\"example.com\"]\n",
+		"not JSON":    "[locales]\nen = \"en.lua\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseManifest([]byte(base + extra)); err == nil {
+				t.Fatal("accepted invalid locale manifest")
 			}
 		})
 	}
