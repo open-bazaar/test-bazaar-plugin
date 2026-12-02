@@ -117,7 +117,7 @@ func LoadProfile(path string) (Profile, error) {
 			return p, fmt.Errorf("choose one level of %s/%s", pair[0], pair[1])
 		}
 	}
-	for _, pair := range [][2]string{{"card-action", "card-display"}, {"topic-reply", "topic-inheritance"}} {
+	for _, pair := range [][2]string{{"card-action", "card-display"}} {
 		if enabled[pair[0]] && !enabled[pair[1]] {
 			return p, fmt.Errorf("%s requires %s", pair[0], pair[1])
 		}

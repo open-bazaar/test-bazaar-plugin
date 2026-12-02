@@ -73,6 +73,7 @@ type suite struct {
 	target                                 Target
 	attachment                             []byte
 	rootMarker                             string
+	cardMarker                             string
 }
 
 func (r *suite) check(err error) {
@@ -178,6 +179,7 @@ func (r *suite) run() {
 		}
 	}
 	r.step("reply", func() { r.reply(r.target) })
+	topic := r.d.Topic
 	r.step("topic-inheritance", func() {
 		if r.opening == "topic" {
 			r.t.Skip("parent approval inheritance is exercised by the root opening")
@@ -186,13 +188,30 @@ func (r *suite) run() {
 			r.t.Fatal("topic-inheritance requires CreateTopic")
 		}
 		before := r.node.EventCount()
-		topic, err := r.d.CreateTopic(context.Background(), marker()+" root")
+		var err error
+		topic, err = r.d.CreateTopic(context.Background(), marker()+" root")
 		r.check(err)
 		ev := r.persisted(topic, before)
 		if review := object(ev.Payload, "metadata")["review"]; review != "approved" {
 			r.t.Fatalf("child review = %v, want inherited approved", review)
 		}
-		r.step("topic-reply", func() { r.reply(topic) })
+	})
+	r.step("topic-reply", func() {
+		if topic.ID == "" {
+			if r.d.CreateTopic == nil {
+				r.t.Fatal("topic-reply requires Topic or CreateTopic")
+			}
+			before := r.node.EventCount()
+			var err error
+			topic, err = r.d.CreateTopic(context.Background(), marker()+" root")
+			r.check(err)
+			ev := r.persisted(topic, before)
+			if object(ev.Payload, "metadata")["review"] == "pending" {
+				_, err = bcnacceptance.RunBCN(r.bin, r.home, nil, "agent", "review", "approve", ev.Str("thread_id"))
+				r.check(err)
+			}
+		}
+		r.reply(topic)
 	})
 	// An existing topic remains the test conversation even for the root-first opening.
 	if r.d.Topic.ID != "" {
@@ -221,7 +240,27 @@ func (r *suite) run() {
 	for _, name := range []string{"quote", "quote-backfill"} {
 		r.step(name, func() { r.quote(original, quoteText, name == "quote-backfill") })
 	}
-	r.step("card-display", r.card)
+	var card *Message
+	requestCard := func() Message {
+		if card == nil {
+			m := r.requestCard()
+			card = &m
+		}
+		return *card
+	}
+	r.step("card-display", func() {
+		if len(requestCard().Actions) < 2 {
+			r.t.Fatal("approval card must expose approve and deny actions")
+		}
+	})
+	r.step("card-action", func() {
+		if r.d.Click == nil {
+			r.t.Fatal("card-action requires a real platform Click operation")
+		}
+		m := requestCard()
+		r.check(r.d.Click(context.Background(), m, "approved"))
+		r.wait(r.target, func(reply Message) bool { return reply.Text == r.cardMarker+" approved" })
+	})
 	r.stop("restart")
 }
 
@@ -534,18 +573,10 @@ func (r *suite) connectionFault(kind string) {
 	r.reply(r.target)
 }
 
-func (r *suite) card() {
+func (r *suite) requestCard() Message {
 	mark := marker()
 	r.send(r.target, Outgoing{Text: mark + " approval"})
 	card := r.wait(r.target, func(m Message) bool { return m.Card && strings.Contains(m.Text, mark) })
-	if len(card.Actions) < 2 {
-		r.t.Fatal("approval card must expose approve and deny actions")
-	}
-	r.step("card-action", func() {
-		if r.d.Click == nil {
-			r.t.Fatal("card-action requires a real platform Click operation")
-		}
-		r.check(r.d.Click(context.Background(), card, "approved"))
-		r.wait(r.target, func(m Message) bool { return m.Text == mark+" approved" })
-	})
+	r.cardMarker = mark
+	return card
 }
