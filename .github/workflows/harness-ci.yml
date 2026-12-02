@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: '.'
+      check-runners:
+        description: 'JSON runner list for offline checks; add platforms only for OS-dependent plugin behavior'
+        required: false
+        type: string
+        default: '["ubuntu-24.04"]'
       profile:
         description: 'Path to harness acceptance profile JSON (defaults to <plugin-dir>/tests/acceptance.json)'
         required: false
@@ -141,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: ${{ fromJSON(inputs.check-runners) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

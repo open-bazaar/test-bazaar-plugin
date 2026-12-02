@@ -278,7 +278,7 @@ local function quoted_text(session, msg, quoted)
 	end
 end
 
-local function answer(session, msg, quoted)
+local function answer(session, msg, quoted, turn)
 	local mark, at = marker(msg.body)
 	if mark == nil then
 		-- An approved topic root can wake the harness before a bot can be mentioned.
@@ -300,6 +300,13 @@ local function answer(session, msg, quoted)
 			bcn.error("E2E_COMMAND", "dm command without a sender handle")
 		end
 		send(session, "dm:@" .. msg.handle, mark .. " dm")
+	elseif word(body, at, "approval") then
+		local result = bcn.call(".agent." .. bcn.instance.agent, "request_approval", {
+			request_id = mark, session_id = session.id, turn_id = turn.id,
+			action = mark, details = { reason = "Shared channel approval acceptance" },
+			created_at_ms = bcn.now(), allowed_scopes = bcn.json.array({ "once" }),
+		}, 180000)
+		send(session, msg.target, mark .. " " .. result.decision)
 	elseif word(body, at, "quote") then
 		local text = quoted_text(session, msg, quoted)
 		if text == nil then
@@ -371,7 +378,7 @@ local function run_turn(session, turn, stream_id)
 	local ok, err = pcall(function()
 		local messages, quoted = inbox(session)
 		for i = 1, #messages do
-			answer(session, messages[i], quoted)
+			answer(session, messages[i], quoted, turn)
 		end
 	end)
 	if ok then
