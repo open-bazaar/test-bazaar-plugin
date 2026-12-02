@@ -119,6 +119,68 @@ type finishOptions struct {
 	inputMessageID string
 }
 
+type turnTracker struct {
+	inputMessageID string
+	entered        bool
+	received       bool
+	requested      string
+}
+
+func newTurnTracker(inputMessageID string) *turnTracker {
+	return &turnTracker{
+		inputMessageID: inputMessageID,
+		entered:        inputMessageID == "",
+	}
+}
+
+func (t *turnTracker) observeAudit(ev bcnacceptance.AuditEvent) (steered bool) {
+	switch ev.Name {
+	case "channel.received":
+		if t.inputMessageID != "" && ev.Str("provider_message_id") == t.inputMessageID {
+			t.received = true
+		}
+	case "harness.turn.requested":
+		if t.inputMessageID != "" && t.requested == "" {
+			id, _ := ev.Payload["id"].(string)
+			text, _ := ev.Payload["input_text"].(string)
+			prefix := t.inputMessageID
+			if len(prefix) > 8 {
+				prefix = prefix[:8]
+			}
+			if id == "turn-"+t.inputMessageID || strings.Contains(text, "msg="+prefix) {
+				t.requested = id
+			}
+		}
+	case "harness.turn.steer.accepted":
+		if t.received {
+			t.entered = true
+		}
+		return true
+	}
+	return false
+}
+
+func (t *turnTracker) matchesTurn(turnID string) bool {
+	if t.inputMessageID != "" && t.requested == "" && turnID == "turn-"+t.inputMessageID {
+		t.requested = turnID
+	}
+	if t.requested != "" {
+		if turnID != t.requested {
+			return false
+		}
+		t.entered = true
+		return true
+	}
+	return t.entered
+}
+
+func refreshFinishOptions(idx, total int, msgID string) finishOptions {
+	return finishOptions{
+		inputMessageID: msgID,
+		stopAtStarted:  idx == total-1,
+	}
+}
+
 func callString(call map[string]any, key string) string {
 	v, _ := call[key].(string)
 	return v
@@ -500,9 +562,7 @@ func main() {
 		p := phase{Label: label, InputMessageID: o.inputMessageID}
 		start := last
 		auditIdx, turnIdx := start.audit, start.turns
-		entered := o.inputMessageID == ""
-		received := false
-		requested := ""
+		tracker := newTurnTracker(o.inputMessageID)
 		previous := map[string]bool{}
 		commands := map[string]string{}
 		var terminal *bcnacceptance.TurnEvent
@@ -512,24 +572,10 @@ func main() {
 			}
 			for _, ev := range n.EventsSince(auditIdx) {
 				auditIdx++
-				switch ev.Name {
-				case "channel.received":
-					if o.inputMessageID != "" && ev.Str("provider_message_id") == o.inputMessageID {
-						received = true
-					}
-				case "harness.turn.requested":
-					if o.inputMessageID != "" && requested == "" {
-						id, _ := ev.Payload["id"].(string)
-						text, _ := ev.Payload["input_text"].(string)
-						if id == "turn-"+o.inputMessageID || strings.Contains(text, "msg="+o.inputMessageID[:8]) {
-							requested = id
-						}
-					}
-				case "harness.turn.steer.accepted":
+				if tracker.observeAudit(ev) {
 					p.AcceptedSteering++
-					if received {
-						entered = true
-					}
+				}
+				switch ev.Name {
 				case "approval.requested", "approval.decided":
 					fmt.Printf("[%s] %s %v\n", time.Now().Format(time.RFC3339), ev.Name, ev.Payload)
 				}
@@ -537,9 +583,7 @@ func main() {
 			for _, ev := range chSrv.TurnsSince(turnIdx) {
 				turnIdx++
 				typ := ev.Type()
-				if requested != "" && ev.TurnID == requested {
-					entered = true
-				}
+				matched := tracker.matchesTurn(ev.TurnID)
 				if typ == "compaction.started" || typ == "context.compaction.started" {
 					fail("context compaction entered during %s; inspect the printed events", label)
 				}
@@ -554,7 +598,7 @@ func main() {
 				call := ev.Call()
 				callID := callString(call, "call_id")
 				if typ == "tool.started" {
-					if entered {
+					if matched {
 						p.StartedTools = append(p.StartedTools, ev)
 					} else {
 						previous[callID] = true
@@ -564,17 +608,17 @@ func main() {
 					}
 				}
 				done := typ == "tool.completed" || typ == "tool.failed"
-				if entered && done && !previous[callID] {
+				if matched && done && !previous[callID] {
 					p.Tools = append(p.Tools, ev)
 				}
 				if typ == "tool.completed" && commands[callID] != "" {
 					p.BCCCalls = append(p.BCCCalls, commands[callID])
 				}
-				if entered && o.mcp && done && !previous[callID] && isMCPCall(call) {
+				if matched && o.mcp && done && !previous[callID] && isMCPCall(call) {
 					terminal, p.Completion = &ev, "mcp_result"
 					break
 				}
-				if entered && (typ == "completed" || typ == "cancelled" || typ == "failed" || typ == "unknown" || (o.stopAtStarted && typ == "started")) {
+				if matched && (typ == "completed" || typ == "cancelled" || typ == "failed" || typ == "unknown" || (o.stopAtStarted && typ == "started")) {
 					terminal, p.Completion = &ev, "turn_event"
 					break
 				}
@@ -583,7 +627,7 @@ func main() {
 				time.Sleep(200 * time.Millisecond)
 			}
 		}
-		p.Entered = entered
+		p.Entered = tracker.entered
 		p.SessionID, p.ProviderThreadID, p.ProviderTurnID = terminal.SessionID, terminal.ProviderSessionID, terminal.ProviderTurnID
 		p.State = terminal.Type()
 		p.Outbound = chSrv.OutboundSince(start.outbound)
@@ -888,21 +932,23 @@ func main() {
 		if len(now) != 1 || now[0] == old {
 			fail("recovery: expected one new harness process (old=%d now=%v)", old, now)
 		}
-		inbound("Tell me briefly what you can help me with.")
-		finish("stop-active", finishOptions{stopAtStarted: true})
+		stopID := inbound("Tell me briefly what you can help me with.")
+		finish("stop-active", finishOptions{inputMessageID: stopID, stopAtStarted: true})
 
 	case "refresh":
 		decide("", false)
-		inbound("Please remember that I prefer brief replies.")
-		first := finish("initial", finishOptions{})
-		for _, name := range profile.InstructionFiles {
+		initialID := inbound("Please remember that I prefer brief replies.")
+		first := finish("initial", finishOptions{inputMessageID: initialID})
+		for i, name := range profile.InstructionFiles {
 			if err := os.WriteFile(filepath.Join(workspaceDir, name), []byte("Keep replies concise.\n"), 0o644); err != nil {
 				fail("update %s: %v", name, err)
 			}
 			time.Sleep(time.Duration(profile.RefreshWaitSeconds) * time.Second)
-			inbound("What reply style did I ask for? Please reply to me.")
-			// the turn's session shows the refresh, whatever the model says
-			refreshed := finish("refreshed-"+name, finishOptions{stopAtStarted: true})
+			msgID := inbound("What reply style did I ask for? Please reply to me.")
+			// Wait for intermediate refreshes to finish before updating the next
+			// instruction file so turns do not overlap; only the final file stops
+			// at started once the new session is confirmed.
+			refreshed := finish("refreshed-"+name, refreshFinishOptions(i, len(profile.InstructionFiles), msgID))
 			newSession("refreshed-"+name, first, refreshed)
 			first = refreshed
 		}
@@ -962,8 +1008,8 @@ func main() {
 			fail("background: the follow-up was not sent to the channel")
 		}
 		checkPreview("continued")
-		inbound("Please check the preview once more and leave it running.")
-		active := finish("background-active-close", finishOptions{stopAtStarted: true})
+		activeID := inbound("Please check the preview once more and leave it running.")
+		active := finish("background-active-close", finishOptions{inputMessageID: activeID, stopAtStarted: true})
 		sameSession("background-active-close", first, active)
 
 	default:
