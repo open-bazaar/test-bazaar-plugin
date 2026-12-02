@@ -133,5 +133,8 @@ func LoadProfile(path string) (Profile, error) {
 		}
 		seen[opening] = true
 	}
+	if enabled["topic-inheritance"] && !seen["root"] {
+		return p, fmt.Errorf("topic-inheritance requires a root opening")
+	}
 	return p, nil
 }

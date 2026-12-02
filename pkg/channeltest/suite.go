@@ -559,7 +559,8 @@ func (r *suite) connectionFault(kind string) {
 	if failedAt == 0 {
 		r.t.Fatal("connection interruption produced no failure event")
 	}
-	if failure.Error == nil || fmt.Sprint(failure.Error["kind"]) == "" {
+	errorKind, _ := failure.Error["kind"].(string)
+	if strings.TrimSpace(errorKind) == "" {
 		r.t.Fatal("connection failure lacks error.kind")
 	}
 	if kind == "disconnect" {
