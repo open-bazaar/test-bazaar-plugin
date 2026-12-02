@@ -6,3 +6,8 @@ description = "Deterministic test harness: answers channel E2E commands with rea
 
 [permissions]
 exec = ["env", "cmd"]
+
+[options.root_post_marker]
+type = "string"
+description = "Send <marker> post for a command-free topic root message; empty disables proactive posts."
+default = ""

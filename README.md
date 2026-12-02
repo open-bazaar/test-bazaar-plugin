@@ -10,6 +10,8 @@ Shared offline verification and live end-to-end (E2E) acceptance testing GitHub 
 - **`.github/workflows/harness-ci.yml`**: One-call reusable workflow combining 3-OS offline checks + dynamic scenario matrix (`ALL_8 - skip-scenarios`) + live E2E + artifact upload.
 - **`.github/workflows/channel-ci.yml`**: One-call reusable workflow combining 3-OS offline checks + live Channel E2E + artifact upload.
 
+The channel fixture harness accepts an optional `root_post_marker` string in its harness configuration. When set, a command-free message in a topic root (`#<name>:<id>`, without ` · `) makes the harness send `<marker> post` through real `bcc`, allowing WeCom E2E to start a bot-owned post. It defaults to empty (disabled); post threads, DMs, and existing E2E commands keep their normal behavior.
+
 ## Harness Acceptance Profile (`tests/acceptance.json`)
 
 ```json
