@@ -7,8 +7,15 @@ Shared offline verification and live end-to-end (E2E) acceptance testing GitHub 
 - **`open-bazaar/test-bazaar-plugin/offline@v0`**: Cross-platform (`ubuntu-24.04`, `macos-15`, `windows-2025`) manifest validation, deterministic `plugin.zip` packaging, `bcn plugin install --approve` / `list` / `show`, and optional plugin-owned offline tests. Supports `channel`, `harness`, `starlink`, and data-only `locale` packages, including `[locales]` catalogs; BCN validates catalog contents during installation.
 - **`open-bazaar/test-bazaar-plugin/harness@v0`**: Shared 8-scenario live Harness E2E acceptance suite (`mcp-once`, `mcp-session`, `mcp-always`, `bcc`, `full-access`, `recovery`, `refresh`, `background`) with configurable `skip-scenarios`, declarative `tests/acceptance.json` profiles, zero arbitrary per-turn timeout, and optional exact llama.cpp KV prefix caching via `@actions/cache`.
 - **`open-bazaar/test-bazaar-plugin/channel@v0`**: Shared live Channel E2E runner and `pkg/channeltest` capability-selected scenario suite, providing `bcn` setup, the canonical deterministic echo/attachment/quote/edit Lua fixture harness (`BCN_FIXTURE_HARNESS_DIR`), and `BCN_SKIP_SCENARIOS` forwarding.
-- **`.github/workflows/harness-ci.yml`**: One-call reusable workflow combining 3-OS offline checks + dynamic scenario matrix (`ALL_8 - skip-scenarios`) + live E2E + artifact upload.
-- **`.github/workflows/channel-ci.yml`**: One-call reusable workflow combining 3-OS offline checks + live Channel E2E + artifact upload.
+- **`.github/workflows/harness-ci.yml`**: One-call reusable workflow combining Linux offline checks + dynamic scenario matrix (`ALL_8 - skip-scenarios`) + live E2E + artifact upload.
+- **`.github/workflows/channel-ci.yml`**: One-call reusable workflow combining Linux offline checks + live Channel E2E + artifact upload.
+
+This repository runs Go vet/tests/build and script syntax checks once on Linux.
+The reusable workflows also default to Linux. Assess each plugin before adding
+platforms: HTTP/API scenarios do not need a three-OS matrix; platform-dependent
+CLI installation, process handling, filesystem behavior, or shell integration may
+need targeted checks. Such plugins can set `check-runners` to a JSON runner list,
+for example `'["ubuntu-24.04", "windows-2025"]'`.
 
 The channel fixture harness accepts an optional `root_post_marker` string in its harness configuration. When set, a command-free message in a topic root (`#<name>:<id>`, without ` · `) makes the harness send `<marker> post` through real `bcc`, allowing WeCom E2E to start a bot-owned post. It defaults to empty (disabled); post threads, DMs, and existing E2E commands keep their normal behavior.
 
@@ -93,6 +100,7 @@ Quoted parents are sent while the node is stopped. The backfill level additional
 requires a quiet received event, persistence, and the echoed quoted content; this
 allows reconnect replay without mistaking it for proof of backfill.
 
-When changing the shared suite, pin the same tested commit in the plugin's Go
-module dependency and `channel` Action so its fixture and assertions agree. The
-existing `offline` Action and release workflow can remain unchanged.
+Released integrations use `channel@v0` and a published Go module version.
+While validating an unreleased shared-suite change, pin the same commit in the
+plugin's Go module dependency and `channel` Action so fixture and assertions agree.
+Publish the shared suite before switching the plugin back to `channel@v0`.
