@@ -206,9 +206,8 @@ func (r *suite) run() {
 			topic, err = r.d.CreateTopic(context.Background(), marker()+" root")
 			r.check(err)
 			ev := r.persisted(topic, before)
-			if object(ev.Payload, "metadata")["review"] == "pending" {
-				_, err = bcnacceptance.RunBCN(r.bin, r.home, nil, "agent", "review", "approve", ev.Str("thread_id"))
-				r.check(err)
+			if review := object(ev.Payload, "metadata")["review"]; review != "approved" {
+				r.t.Fatalf("child review = %v, want inherited approved", review)
 			}
 		}
 		r.reply(topic)
@@ -234,6 +233,12 @@ func (r *suite) run() {
 	quoteText := marker() + " offline original"
 	if (r.enabled["quote"] && !r.skip["quote"]) || (r.enabled["quote-backfill"] && !r.skip["quote-backfill"]) {
 		original = r.send(r.target, Outgoing{Text: quoteText})
+		if !strings.Contains(original.Text, quoteText) {
+			r.t.Fatal("quote parent receipt does not contain the sent text")
+		}
+		// The platform driver may add a routing mention to the sent body.
+		// Quoting must reproduce the actual parent, including that prefix.
+		quoteText = original.Text
 	}
 	r.start(r.enabled["direct-secret"] && !r.skip["direct-secret"], "restart")
 	r.step("direct-secret", func() { r.reply(r.target) })

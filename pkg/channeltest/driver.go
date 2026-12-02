@@ -43,7 +43,8 @@ type Outgoing struct {
 	File          *File
 }
 
-// Driver contains platform operations, never assertions. Messages returns real
+// Driver contains platform operations, never assertions. Send returns the actual
+// sent Text, including any platform routing prefix. Messages returns real
 // platform messages in delivery order, including messages read on earlier polls.
 // Optional operations are required only by scenarios enabled in the profile.
 type Driver struct {
