@@ -6,7 +6,7 @@ Shared offline verification and live end-to-end (E2E) acceptance testing GitHub 
 
 - **`open-bazaar/test-bazaar-plugin/offline@v0`**: Cross-platform (`ubuntu-24.04`, `macos-15`, `windows-2025`) manifest validation, deterministic `plugin.zip` packaging, `bcn plugin install --approve` / `list` / `show`, and optional plugin-owned offline tests. Supports `channel`, `harness`, `starlink`, and data-only `locale` packages, including `[locales]` catalogs; BCN validates catalog contents during installation.
 - **`open-bazaar/test-bazaar-plugin/harness@v0`**: Shared 8-scenario live Harness E2E acceptance suite (`mcp-once`, `mcp-session`, `mcp-always`, `bcc`, `full-access`, `recovery`, `refresh`, `background`) with configurable `skip-scenarios`, declarative `tests/acceptance.json` profiles, zero arbitrary per-turn timeout, and optional exact llama.cpp KV prefix caching via `@actions/cache`.
-- **`open-bazaar/test-bazaar-plugin/channel@v0`**: Shared live Channel E2E runner providing `bcn` setup, the canonical deterministic echo/attachment/quote/edit Lua fixture harness (`BCN_FIXTURE_HARNESS_DIR`), and `BCN_SKIP_SCENARIOS` forwarding.
+- **`open-bazaar/test-bazaar-plugin/channel@v0`**: Shared live Channel E2E runner and `pkg/channeltest` capability-selected scenario suite, providing `bcn` setup, the canonical deterministic echo/attachment/quote/edit Lua fixture harness (`BCN_FIXTURE_HARNESS_DIR`), and `BCN_SKIP_SCENARIOS` forwarding.
 - **`.github/workflows/harness-ci.yml`**: One-call reusable workflow combining 3-OS offline checks + dynamic scenario matrix (`ALL_8 - skip-scenarios`) + live E2E + artifact upload.
 - **`.github/workflows/channel-ci.yml`**: One-call reusable workflow combining 3-OS offline checks + live Channel E2E + artifact upload.
 
@@ -57,3 +57,39 @@ jobs:
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       artifact-prefix: codex-e2e
 ```
+
+## Shared Channel scenarios
+
+Channel plugins call `channeltest.Run(t, "acceptance.json", newDriver)` from their
+live Go test. `pkg/channeltest` owns node installation/start/restart, review gates,
+message polling, scenario steps, and assertions. A driver only sends/reads real
+platform messages, translates receipts, downloads files, and performs supported
+platform actions such as editing or interrupting a connection. Provider APIs are
+never mocked.
+
+Each plugin keeps `tests/acceptance.json` with `openings` (`root`, `topic`), enabled
+`scenarios`, and an `unavailable` reason for every other scenario. These describe
+**automated test coverage**, not whether the product supports the feature. For
+example, a platform can support approval cards while its bot API cannot click one.
+The suite prints enabled/unavailable/explicitly skipped coverage in its test log.
+`BCN_SKIP_SCENARIOS` can disable scenarios or `opening=root`/`opening=topic`;
+`opening=group` remains an alias for `opening=root`.
+
+The shared scenarios cover replies, long-message order/completeness, outgoing and
+incoming files, PNG and JPEG metadata, topic approval inheritance and replies,
+edits, DMs, quoted messages/backfill, recoverable or terminal disconnections,
+approval-card display and button interaction, and direct-secret restart. Topic
+inheritance/reply and card display/action are separate coverage levels. Drivers
+must provide the corresponding real operations before declaring a level enabled.
+Card-interaction coverage is unavailable for the current three peer-bot drivers;
+the suite never treats a synthetic callback or a skipped scenario as acceptance.
+
+All enabled cases run sequentially against the same real node and fixture harness
+within each opening, preserving the existing single live CI job per channel.
+Quoted parents are sent while the node is stopped. The backfill level additionally
+requires a quiet received event, persistence, and the echoed quoted content; this
+allows reconnect replay without mistaking it for proof of backfill.
+
+When changing the shared suite, pin the same tested commit in the plugin's Go
+module dependency and `channel` Action so its fixture and assertions agree. The
+existing `offline` Action and release workflow can remain unchanged.
