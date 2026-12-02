@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
 )
@@ -351,4 +352,136 @@ func acpCurrentOption(obj map[string]any, id string) string {
 		}
 	}
 	return ""
+}
+
+// openSessionSources returns the source_ids observed for sessionID in events
+// that have not yet emitted harness.source.closed, in first-seen order.
+func openSessionSources(events []bcnacceptance.AuditEvent, sessionID string) ([]string, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var order []string
+	closed := map[string]bool{}
+	for _, ev := range events {
+		switch ev.Name {
+		case "harness.source.sent", "harness.source.received":
+			sid, _ := ev.Context["session_id"].(string)
+			if sid != sessionID {
+				continue
+			}
+			var src sourceEventPayload
+			if err := json.Unmarshal(ev.RawPayload, &src); err != nil {
+				return nil, fmt.Errorf("invalid %s payload: %w", ev.Name, err)
+			}
+			if src.SourceID != "" && !seen[src.SourceID] {
+				seen[src.SourceID] = true
+				order = append(order, src.SourceID)
+			}
+		case "harness.source.closed":
+			if sid, _ := ev.Context["session_id"].(string); sid != "" && sid != sessionID {
+				continue
+			}
+			var cl sourceClosedPayload
+			if err := json.Unmarshal(ev.RawPayload, &cl); err != nil {
+				return nil, fmt.Errorf("invalid harness.source.closed payload: %w", err)
+			}
+			if cl.SourceID != "" {
+				closed[cl.SourceID] = true
+			}
+		}
+	}
+	var open []string
+	for _, id := range order {
+		if !closed[id] {
+			open = append(open, id)
+		}
+	}
+	return open, nil
+}
+
+// sourceCloseTracker tracks the specific source_ids whose harness.source.closed
+// audit events must arrive before recovery sends the next turn.
+type sourceCloseTracker struct {
+	sessionID string
+	pending   map[string]bool
+}
+
+func newSourceCloseTracker(sessionID string, sourceIDs []string) *sourceCloseTracker {
+	pending := make(map[string]bool, len(sourceIDs))
+	for _, id := range sourceIDs {
+		if id != "" {
+			pending[id] = true
+		}
+	}
+	return &sourceCloseTracker{
+		sessionID: sessionID,
+		pending:   pending,
+	}
+}
+
+func (t *sourceCloseTracker) observe(ev bcnacceptance.AuditEvent) (bool, error) {
+	if ev.Name != "harness.source.closed" {
+		return len(t.pending) == 0, nil
+	}
+	if t.sessionID != "" {
+		if sid, _ := ev.Context["session_id"].(string); sid != "" && sid != t.sessionID {
+			return len(t.pending) == 0, nil
+		}
+	}
+	var cl sourceClosedPayload
+	if err := json.Unmarshal(ev.RawPayload, &cl); err != nil {
+		return false, fmt.Errorf("invalid harness.source.closed payload: %w", err)
+	}
+	delete(t.pending, cl.SourceID)
+	return len(t.pending) == 0, nil
+}
+
+func (t *sourceCloseTracker) remaining() []string {
+	out := make([]string, 0, len(t.pending))
+	for id := range t.pending {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func waitForSourcesClosed(n *bcnacceptance.RunningBCN, afterCount int, sessionID string, sourceIDs []string, timeout time.Duration) error {
+	return waitForSourcesClosedWith(n.EventsSince, n.Exited, afterCount, sessionID, sourceIDs, timeout, 50*time.Millisecond)
+}
+
+func waitForSourcesClosedWith(
+	eventsSince func(int) []bcnacceptance.AuditEvent,
+	exited func() (bool, error),
+	afterCount int,
+	sessionID string,
+	sourceIDs []string,
+	timeout time.Duration,
+	pollInterval time.Duration,
+) error {
+	tracker := newSourceCloseTracker(sessionID, sourceIDs)
+	if len(tracker.remaining()) == 0 {
+		return nil
+	}
+	idx := afterCount
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, ev := range eventsSince(idx) {
+			idx++
+			done, err := tracker.observe(ev)
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+		}
+		if done, err := exited(); done {
+			return fmt.Errorf("bcn exited while waiting for harness.source.closed (%v); remaining=%v", err, tracker.remaining())
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("timed out waiting for harness.source.closed for %v", tracker.remaining())
+		}
+		time.Sleep(pollInterval)
+	}
 }

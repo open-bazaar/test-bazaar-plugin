@@ -3,11 +3,14 @@ package bcnacceptance
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -191,5 +194,43 @@ func TestFilterScenarios(t *testing.T) {
 	want := []string{"mcp-once", "bcc", "full-access", "recovery", "refresh", "background"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("FilterScenarios = %v, want %v", got, want)
+	}
+}
+
+func TestPIDExistsLinuxTracksReaping(t *testing.T) {
+	if PIDExistsLinux(0) || PIDExistsLinux(-1) {
+		t.Fatal("non-positive PID must not report existing")
+	}
+	if runtime.GOOS != "linux" {
+		if PIDExistsLinux(os.Getpid()) {
+			t.Fatal("PIDExistsLinux should return false off Linux")
+		}
+		return
+	}
+	if !PIDExistsLinux(os.Getpid()) {
+		t.Fatal("current PID must exist on Linux")
+	}
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	pid := cmd.Process.Pid
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && PIDAliveLinux(pid) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if PIDAliveLinux(pid) {
+		_ = cmd.Wait()
+		t.Fatalf("child %d stayed alive after exit", pid)
+	}
+	if !PIDExistsLinux(pid) {
+		_ = cmd.Wait()
+		t.Fatalf("unreaped zombie child %d should still report PIDExistsLinux=true", pid)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait child: %v", err)
+	}
+	if PIDExistsLinux(pid) {
+		t.Fatalf("reaped child %d should report PIDExistsLinux=false", pid)
 	}
 }

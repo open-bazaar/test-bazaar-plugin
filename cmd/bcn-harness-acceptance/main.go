@@ -911,6 +911,20 @@ func main() {
 		if len(servers) != 1 {
 			fail("recovery: expected one harness process (match=%v env=%q), found %v", profile.ProcessMatch, profile.ProcessEnvKey, servers)
 		}
+		n := current()
+		beforeEvents := n.Events()
+		beforeKillCount := len(beforeEvents)
+		var activeSources []string
+		if profile.VerifySourceAudit {
+			var err error
+			activeSources, err = openSessionSources(beforeEvents, first.SessionID)
+			if err != nil {
+				fail("recovery: inspect active sources: %v", err)
+			}
+			if len(activeSources) == 0 {
+				fail("recovery: expected an open harness source for session %s before termination", first.SessionID)
+			}
+		}
 		old := servers[0]
 		owned := append([]int{old}, descendantPIDs(old)...)
 		for i := len(owned) - 1; i >= 0; i-- {
@@ -923,6 +937,24 @@ func main() {
 			}
 			if bcnacceptance.PIDAliveLinux(pid) {
 				bcnacceptance.KillPID(pid)
+			}
+		}
+		reapDeadline := time.Now().Add(5 * time.Second)
+		if deadline.After(reapDeadline) {
+			reapDeadline = deadline
+		}
+		for time.Now().Before(reapDeadline) && bcnacceptance.PIDExistsLinux(old) {
+			if exited, exitErr := n.Exited(); exited {
+				fail("bcn exited during recovery (%v)\n%s", exitErr, n.LogText())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if bcnacceptance.PIDExistsLinux(old) {
+			fail("recovery: timed out waiting for harness process %d to be reaped\n%s", old, n.LogText())
+		}
+		if profile.VerifySourceAudit {
+			if err := waitForSourcesClosed(n, beforeKillCount, first.SessionID, activeSources, 10*time.Second); err != nil {
+				fail("recovery: %v\n%s", err, n.LogText())
 			}
 		}
 		inbound("What reply style did I ask for? Please reply to me.")

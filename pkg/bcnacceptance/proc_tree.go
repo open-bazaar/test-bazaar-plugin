@@ -103,3 +103,13 @@ func PIDAliveLinux(pid int) bool {
 	fields := strings.Fields(statStr[rparen+2:])
 	return len(fields) > 0 && fields[0] != "Z"
 }
+
+// PIDExistsLinux reports whether pid still has an entry in /proc, including
+// zombies that have not yet been reaped by their parent.
+func PIDExistsLinux(pid int) bool {
+	if runtime.GOOS != "linux" || pid <= 0 {
+		return false
+	}
+	_, err := os.Stat(fmt.Sprintf("/proc/%d/stat", pid))
+	return err == nil
+}
