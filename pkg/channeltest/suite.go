@@ -285,8 +285,13 @@ func (r *suite) start(direct bool, label string) {
 	if r.d.ProactiveTopic && !direct {
 		harness["root_post_marker"] = r.rootMarker
 	}
+	sandbox := "danger-full-access"
+	if (r.enabled["card-display"] && !r.skip["card-display"]) || (r.enabled["card-action"] && !r.skip["card-action"]) {
+		// Full access automatically approves requests before they reach a channel.
+		sandbox = "workspace-write"
+	}
 	r.check(bcnacceptance.WriteNodeConfig(r.home, bcnacceptance.NodeAgent{
-		ID: r.agent, Name: "Channel Test", Mode: "dangerous_individual", Sandbox: "danger-full-access",
+		ID: r.agent, Name: "Channel Test", Mode: "dangerous_individual", Sandbox: sandbox,
 		Channel: []map[string]any{bcnacceptance.Provider(r.d.Name, opts)},
 		Harness: []map[string]any{bcnacceptance.Provider(bcnacceptance.FixtureHarness, harness)},
 	}))

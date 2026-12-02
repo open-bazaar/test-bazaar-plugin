@@ -83,6 +83,9 @@ inheritance/reply and card display/action are separate coverage levels. Drivers
 must provide the corresponding real operations before declaring a level enabled.
 Card-interaction coverage is unavailable for the current three peer-bot drivers;
 the suite never treats a synthetic callback or a skipped scenario as acceptance.
+Card levels use `workspace-write` to avoid full-access automatic approval and
+require a real human-origin driver: the agent rejects bot-origin approval requests
+before sending a card to the channel.
 
 All enabled cases run sequentially against the same real node and fixture harness
 within each opening, preserving the existing single live CI job per channel.
