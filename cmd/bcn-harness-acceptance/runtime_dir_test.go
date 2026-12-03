@@ -55,7 +55,14 @@ func TestPrepareRuntimeDirRejectsUnsafePaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("home: %v", err)
 	}
-	for _, unsafe := range []string{string(filepath.Separator), os.TempDir(), cwd, home} {
+	for _, unsafe := range []string{
+		string(filepath.Separator),
+		os.TempDir(),
+		cwd,
+		filepath.Dir(cwd),
+		home,
+		filepath.Dir(home),
+	} {
 		if _, err := prepareRuntimeDir(unsafe); err == nil {
 			t.Errorf("prepareRuntimeDir(%q) unexpectedly succeeded", unsafe)
 		}

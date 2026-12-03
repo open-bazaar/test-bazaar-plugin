@@ -191,6 +191,25 @@ func callDetail(call map[string]any) map[string]any {
 	return d
 }
 
+func pathContains(parent, target string) bool {
+	rel, err := filepath.Rel(parent, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func resolveExisting(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+
 func prepareRuntimeDir(explicit string) (string, error) {
 	explicit = strings.TrimSpace(explicit)
 	if explicit == "" {
@@ -203,19 +222,18 @@ func prepareRuntimeDir(explicit string) (string, error) {
 	if dir == filepath.Dir(dir) {
 		return "", fmt.Errorf("refusing to use root directory %q as runtime-dir", dir)
 	}
-	for _, blocked := range []string{os.TempDir()} {
-		if abs, err := filepath.Abs(blocked); err == nil && dir == abs {
-			return "", fmt.Errorf("refusing to use temp root %q as runtime-dir", dir)
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		if abs, err := filepath.Abs(cwd); err == nil && dir == abs {
-			return "", fmt.Errorf("refusing to use working directory %q as runtime-dir", dir)
-		}
+	resolvedDir := resolveExisting(dir)
+	var protected []string
+	protected = append(protected, os.TempDir())
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		protected = append(protected, cwd)
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if abs, err := filepath.Abs(home); err == nil && dir == abs {
-			return "", fmt.Errorf("refusing to use home directory %q as runtime-dir", dir)
+		protected = append(protected, home)
+	}
+	for _, p := range protected {
+		if pathContains(resolvedDir, resolveExisting(p)) {
+			return "", fmt.Errorf("refusing to use unsafe directory %q (contains %q) as runtime-dir", dir, p)
 		}
 	}
 	if err := os.RemoveAll(dir); err != nil {
