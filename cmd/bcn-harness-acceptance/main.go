@@ -191,6 +191,60 @@ func callDetail(call map[string]any) map[string]any {
 	return d
 }
 
+func pathContains(parent, target string) bool {
+	rel, err := filepath.Rel(parent, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func resolveExisting(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+
+func prepareRuntimeDir(explicit string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit == "" {
+		return os.MkdirTemp("", "bcn-harness-e2e-*")
+	}
+	dir, err := filepath.Abs(explicit)
+	if err != nil {
+		return "", fmt.Errorf("resolve runtime-dir %q: %w", explicit, err)
+	}
+	if dir == filepath.Dir(dir) {
+		return "", fmt.Errorf("refusing to use root directory %q as runtime-dir", dir)
+	}
+	resolvedDir := resolveExisting(dir)
+	var protected []string
+	protected = append(protected, os.TempDir())
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		protected = append(protected, cwd)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		protected = append(protected, home)
+	}
+	for _, p := range protected {
+		if pathContains(resolvedDir, resolveExisting(p)) {
+			return "", fmt.Errorf("refusing to use unsafe directory %q (contains %q) as runtime-dir", dir, p)
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return "", fmt.Errorf("clean runtime-dir %s: %w", dir, err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("mkdir runtime-dir %s: %w", dir, err)
+	}
+	return dir, nil
+}
+
 func main() {
 	pluginDirFlag := flag.String("plugin-dir", ".", "Path to harness plugin directory containing plugin.toml")
 	profileFlag := flag.String("profile", "", "Path to acceptance profile JSON (defaults to <plugin-dir>/tests/acceptance.json if present)")
@@ -200,6 +254,7 @@ func main() {
 	modelFlag := flag.String("model", os.Getenv("BCN_E2E_MODEL"), "Model name for live acceptance")
 	bcnBinFlag := flag.String("bcn-bin", "", "Path to bcn binary (defaults to BCN_BIN or PATH)")
 	artifactsFlag := flag.String("artifacts", os.Getenv("BCN_E2E_ARTIFACTS"), "Artifacts directory")
+	runtimeDirFlag := flag.String("runtime-dir", os.Getenv("BCN_E2E_RUNTIME_DIR"), "Fixed deterministic runtime directory for stable workspace/CLI/MCP paths (defaults to a fresh temp dir)")
 	repoRootFlag := flag.String("repo-root", "", "Root of test-bazaar-plugin repository (contains fixtures/ and cmd/bcn-mcp-fixture)")
 	planOnly := flag.Bool("plan", false, "Print JSON array of active scenarios and exit")
 	flag.Parse()
@@ -288,9 +343,9 @@ func main() {
 		fatal("%v", err)
 	}
 
-	tmp, err := os.MkdirTemp("", "bcn-harness-e2e-*")
+	tmp, err := prepareRuntimeDir(*runtimeDirFlag)
 	if err != nil {
-		fatal("mkdirtemp: %v", err)
+		fatal("prepare runtime dir: %v", err)
 	}
 	defer os.RemoveAll(tmp)
 

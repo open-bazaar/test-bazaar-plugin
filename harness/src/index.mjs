@@ -75,6 +75,11 @@ if (!usePrefixCache || process.platform !== 'linux') {
     await cleanupBin();
   }
 } else {
+  // Keep model-visible workspace, CLI home, and MCP paths deterministic across runs
+  // so llama.cpp exact KV prefix caching restores prefix.bin instead of cold-warming.
+  // /tmp/bcn-harness-e2e also stays well under the Linux 108-byte Unix socket limit for bcn.sock.
+  runnerArgs.push('--runtime-dir', '/tmp/bcn-harness-e2e');
+
   const preheatDir = path.join(artifactsRoot, 'preheat');
   const cacheDir = path.join(artifactsRoot, 'prefix-cache');
   const resourcesLog = path.join(artifactsRoot, 'gateway-resources.jsonl');
