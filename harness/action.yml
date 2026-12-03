@@ -1,5 +1,5 @@
 name: 'Test Bazaar Compute Harness Plugin (Live E2E)'
-description: 'Run the shared Bazaar Compute 0.4 Harness live acceptance suite with configurable scenario skipping and exact KV prefix caching.'
+description: 'Run the shared Bazaar Compute Harness live acceptance suite with configurable scenario skipping and exact KV prefix caching.'
 author: 'open-bazaar'
 branding:
   icon: 'terminal'

@@ -12,7 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// PluginManifest is a plugin's plugin.toml as bcn 0.4 reads it.
+// PluginManifest is a plugin's plugin.toml.
 type PluginManifest struct {
 	Name        string                  `toml:"name"`
 	Version     string                  `toml:"version"`

@@ -244,8 +244,7 @@ func (c *E2EChannelServer) Push(message map[string]any) {
 	}
 }
 
-// PushDM queues a message from the tester in a direct conversation already let in, as
-// 0.3's test channel marks it, and returns its id.
+// PushDM queues a pre-approved direct message from the tester and returns its id.
 func (c *E2EChannelServer) PushDM(body string) string {
 	id := RandomUUID()
 	c.Push(map[string]any{

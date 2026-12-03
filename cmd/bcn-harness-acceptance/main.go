@@ -90,10 +90,10 @@ func runPrepareScript(pluginDir, scriptPath string, env map[string]string) error
 	return nil
 }
 
-// bccCommand matches a shell command that runs bcc, as 0.3's suite does.
+// bccCommand matches a shell command that invokes bcc.
 var bccCommand = regexp.MustCompile(`(^|[^A-Za-z0-9_./-])bcc(\.cmd)?([\s"']|$)`)
 
-// phase is what one wait for a turn observed, as 0.3's finish() records it.
+// phase is what one wait for a turn observed.
 type phase struct {
 	Label            string                         `json:"phase"`
 	SessionID        string                         `json:"session"`
@@ -526,7 +526,7 @@ func main() {
 	}()
 
 	startNode()
-	fmt.Println("note: bcn 0.4 offers no harness inspection to its operator yet; the inspect check of 0.3 is skipped")
+	fmt.Println("note: operator harness inspection is not exposed by bcn; skipping inspect check")
 
 	isMCPApproval := func(a bcnacceptance.ApprovalRecord) bool {
 		if profile.MCPApprovalAction != "" {
@@ -556,7 +556,7 @@ func main() {
 	}
 
 	// finish waits, with no time limit of its own, for the turn the last message
-	// started to complete (or start, or reach the MCP result), as 0.3's finish().
+	// started to complete (or start, or reach the MCP result).
 	finish := func(label string, o finishOptions) phase {
 		n := current()
 		p := phase{Label: label, InputMessageID: o.inputMessageID}
@@ -753,7 +753,7 @@ func main() {
 		}
 	}
 
-	// queryValue asks for the MCP tool until a turn calls it, as 0.3's query_value.
+	// queryValue asks for the MCP tool until a turn calls it.
 	queryValue := func(label, key, scope string) phase {
 		decide(scope, false)
 		args, _ := json.Marshal(map[string]string{"key": key})
