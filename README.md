@@ -1,6 +1,6 @@
 # test-bazaar-plugin
 
-Shared offline verification and live end-to-end (E2E) acceptance testing GitHub Actions & reusable workflows for Bazaar Compute 0.4 plugins.
+Shared offline verification and live end-to-end (E2E) acceptance testing GitHub Actions & reusable workflows for Bazaar Compute plugins.
 
 ## Actions & Reusable Workflows
 

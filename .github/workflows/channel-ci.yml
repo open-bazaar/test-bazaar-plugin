@@ -18,16 +18,6 @@ on:
         required: false
         type: string
         default: '["ubuntu-24.04"]'
-      bcn-ref:
-        description: 'Git ref of yuchanns/bazaar-compute-node/cmd/bcn to build'
-        required: false
-        type: string
-        default: '0.4'
-      host-version:
-        description: 'HostVersion ldflag passed when installing bcn'
-        required: false
-        type: string
-        default: '0.4.0-rc.1'
       extra-test-dir:
         description: 'Optional Go module directory for plugin-owned offline tests (e.g. tests)'
         required: false
@@ -98,8 +88,6 @@ jobs:
         uses: open-bazaar/test-bazaar-plugin/offline@v0
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
-          bcn-ref: ${{ inputs.bcn-ref }}
-          host-version: ${{ inputs.host-version }}
           extra-test-dir: ${{ inputs.extra-test-dir }}
           extra-test-run: ${{ inputs.extra-test-run }}
 
@@ -120,8 +108,6 @@ jobs:
         uses: open-bazaar/test-bazaar-plugin/channel@v0
         with:
           plugin-dir: ${{ inputs.plugin-dir }}
-          bcn-ref: ${{ inputs.bcn-ref }}
-          host-version: ${{ inputs.host-version }}
           driver-go-dir: ${{ inputs.driver-go-dir }}
           driver-go-run: ${{ inputs.driver-go-run }}
           driver-cmd: ${{ inputs.driver-cmd }}
