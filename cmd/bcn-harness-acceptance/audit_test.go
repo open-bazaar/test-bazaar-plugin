@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
 )
@@ -172,5 +175,92 @@ func TestVerifyAuditInvariantsAllowsStructuredOtherDetailAndRejectsNonStringComm
 	}
 	if err := verifyAuditInvariants(badCommand, profile); err == nil || !strings.Contains(err.Error(), "command detail") {
 		t.Fatalf("expected non-string command output to fail, got %v", err)
+	}
+}
+
+func TestOpenSessionSourcesFiltersClosedAndOtherSessions(t *testing.T) {
+	events := []bcnacceptance.AuditEvent{
+		makeAudit("harness.source.sent", 1000, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-old", "sequence": 1, "direction": "sent",
+		}),
+		makeAudit("harness.source.closed", 1005, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-old", "sequence": 1, "returncode": 0,
+		}),
+		makeAudit("harness.source.sent", 1010, map[string]any{"session_id": "s2"}, map[string]any{
+			"source_id": "src-other-session", "sequence": 1, "direction": "sent",
+		}),
+		makeAudit("harness.source.sent", 1015, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-active", "sequence": 1, "direction": "sent",
+		}),
+		makeAudit("harness.source.received", 1020, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-active", "sequence": 2, "direction": "received",
+		}),
+	}
+	got, err := openSessionSources(events, "s1")
+	if err != nil {
+		t.Fatalf("openSessionSources: %v", err)
+	}
+	want := []string{"src-active"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("openSessionSources = %v, want %v", got, want)
+	}
+}
+
+func TestWaitForSourcesClosedCorrelatesTargetAndEnforcesTimeout(t *testing.T) {
+	log := []bcnacceptance.AuditEvent{
+		makeAudit("harness.source.closed", 1000, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-old", "sequence": 1, "returncode": 0,
+		}),
+	}
+	beforeKill := len(log)
+
+	// Unrelated/stale close events after beforeKill must not satisfy src-active.
+	log = append(log,
+		makeAudit("harness.source.closed", 1010, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-old", "sequence": 1, "returncode": 0,
+		}),
+		makeAudit("harness.source.closed", 1011, map[string]any{"session_id": "s2"}, map[string]any{
+			"source_id": "src-active", "sequence": 2, "returncode": 143,
+		}),
+		makeAudit("harness.source.closed", 1012, map[string]any{"session_id": "s1"}, map[string]any{
+			"source_id": "src-unrelated", "sequence": 2, "returncode": 143,
+		}),
+	)
+	eventsSince := func(idx int) []bcnacceptance.AuditEvent {
+		if idx >= len(log) {
+			return nil
+		}
+		return log[idx:]
+	}
+	notExited := func() (bool, error) { return false, nil }
+
+	err := waitForSourcesClosedWith(eventsSince, notExited, beforeKill, "s1", []string{"src-active"}, 20*time.Millisecond, 5*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "src-active") {
+		t.Fatalf("expected timeout naming src-active, got %v", err)
+	}
+
+	// Node exit must fail promptly instead of waiting for timeout.
+	exited := func() (bool, error) { return true, errors.New("signal: killed") }
+	err = waitForSourcesClosedWith(eventsSince, exited, beforeKill, "s1", []string{"src-active"}, time.Second, 5*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "bcn exited") || !strings.Contains(err.Error(), "src-active") {
+		t.Fatalf("expected exit error naming src-active, got %v", err)
+	}
+
+	// Once the exact killed source closes on a subsequent poll, wait succeeds.
+	polls := 0
+	delayedSince := func(idx int) []bcnacceptance.AuditEvent {
+		polls++
+		if polls == 2 {
+			log = append(log, makeAudit("harness.source.closed", 1020, map[string]any{"session_id": "s1"}, map[string]any{
+				"source_id": "src-active", "sequence": 106, "returncode": 143,
+			}))
+		}
+		if idx >= len(log) {
+			return nil
+		}
+		return log[idx:]
+	}
+	if err := waitForSourcesClosedWith(delayedSince, notExited, beforeKill, "s1", []string{"src-active"}, time.Second, 5*time.Millisecond); err != nil {
+		t.Fatalf("expected matching harness.source.closed to succeed, got %v", err)
 	}
 }
