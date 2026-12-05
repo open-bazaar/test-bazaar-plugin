@@ -75,6 +75,8 @@ func TestParseManifestRefusals(t *testing.T) {
 		"bad kind":          {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"tool\"\nmain = \"main.lua\"\n", "kind"},
 		"main not lua":      {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"harness\"\nmain = \"index.js\"\n", "main"},
 		"channel exec":      {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"channel\"\nmain = \"main.lua\"\n[permissions]\nexec = [\"sh\"]\n", "cannot ask for exec"},
+		"channel fs_read":   {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"channel\"\nmain = \"main.lua\"\n[permissions]\nfs_read = [\"$BCN_HOME/workspaces\"]\n", "cannot ask for fs_read"},
+		"starlink exec":     {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"starlink\"\nmain = \"main.lua\"\n[permissions]\nexec = [\"sh\"]\n", "cannot ask for exec"},
 		"env not an option": {"name = \"x\"\nversion = \"1.0.0\"\nkind = \"harness\"\nmain = \"main.lua\"\n[permissions]\nenv = [\"token\"]\n", "env \"token\""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -83,6 +85,25 @@ func TestParseManifestRefusals(t *testing.T) {
 				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestStarlinkManifestAllowsFSRead(t *testing.T) {
+	m, err := ParseManifest([]byte(`name = "starlink-demo"
+version = "1.0.0"
+kind = "starlink"
+main = "main.lua"
+
+[permissions]
+fs_read = ["$BCN_HOME/workspaces"]
+host_api = ["conversation.*"]
+`))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	want := []string{"$BCN_HOME/workspaces"}
+	if !reflect.DeepEqual(m.Permissions.FSRead, want) {
+		t.Fatalf("fs_read = %v, want %v", m.Permissions.FSRead, want)
 	}
 }
 
