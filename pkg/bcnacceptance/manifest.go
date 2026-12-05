@@ -111,13 +111,11 @@ func ParseManifest(data []byte) (PluginManifest, error) {
 	if m.Kind == "locale" && (len(p.Network)+len(p.PrivateHosts)+len(p.Exec)+len(p.FSRead)+len(p.Env)+len(p.HostAPI) > 0 || p.Attachments) {
 		return m, refuse("permissions")
 	}
-	if m.Kind != "harness" {
-		switch {
-		case len(p.Exec) > 0:
-			return m, refuse("exec")
-		case len(p.FSRead) > 0:
-			return m, refuse("fs_read")
-		}
+	if m.Kind != "harness" && len(p.Exec) > 0 {
+		return m, refuse("exec")
+	}
+	if m.Kind != "harness" && m.Kind != "starlink" && len(p.FSRead) > 0 {
+		return m, refuse("fs_read")
 	}
 	if m.Kind != "channel" && p.Attachments {
 		return m, refuse("attachments")

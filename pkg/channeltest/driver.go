@@ -13,8 +13,9 @@ import (
 )
 
 type Target struct {
-	ID             string
-	ProviderThread string
+	ID              string
+	ProviderThread  string
+	ConversationKey string
 }
 
 type File struct {
@@ -77,8 +78,8 @@ type Profile struct {
 var Scenarios = []string{
 	"reply", "long-message", "attachment-out", "attachment-file",
 	"attachment-png", "attachment-jpeg", "topic-inheritance", "topic-reply",
-	"edit", "dm", "quote", "quote-backfill", "reconnect", "disconnect",
-	"card-display", "card-action", "direct-secret",
+	"edit", "dm", "conversation-key", "quote", "quote-backfill", "reconnect",
+	"disconnect", "card-display", "card-action", "direct-secret",
 }
 
 func LoadProfile(path string) (Profile, error) {

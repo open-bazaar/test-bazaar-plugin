@@ -71,6 +71,7 @@ type suite struct {
 	bin, home, agent, artifacts, workspace string
 	node                                   *bcnacceptance.RunningBCN
 	target                                 Target
+	groupTargets                           []Target
 	attachment                             []byte
 	rootMarker                             string
 	cardMarker                             string
@@ -223,6 +224,7 @@ func (r *suite) run() {
 	}
 	r.step("edit", r.edit)
 	r.step("dm", r.dm)
+	r.step("conversation-key", r.conversationKey)
 	for _, fault := range []string{"reconnect", "disconnect"} {
 		r.step(fault, func() { r.connectionFault(fault) })
 	}
@@ -323,17 +325,44 @@ func (r *suite) event(after int, match func(bcnacceptance.AuditEvent) bool) bcna
 	return ev
 }
 
+func (r *suite) isDM(target Target) bool {
+	return r.d.DM.ID != "" && target.ID == r.d.DM.ID
+}
+
+func (r *suite) recordGroupTarget(target Target) {
+	if target.ID == "" || r.isDM(target) {
+		return
+	}
+	for i := range r.groupTargets {
+		if r.groupTargets[i].ID == target.ID {
+			if r.groupTargets[i].ConversationKey == "" && target.ConversationKey != "" {
+				r.groupTargets[i].ConversationKey = target.ConversationKey
+			}
+			if r.groupTargets[i].ProviderThread == "" && target.ProviderThread != "" {
+				r.groupTargets[i].ProviderThread = target.ProviderThread
+			}
+			return
+		}
+	}
+	r.groupTargets = append(r.groupTargets, target)
+}
+
+func (r *suite) matchesThread(target Target, provider string) bool {
+	if r.d.MatchesThread != nil {
+		return r.d.MatchesThread(target, provider)
+	}
+	return provider == target.ProviderThread
+}
+
 func (r *suite) persisted(target Target, after int) bcnacceptance.AuditEvent {
-	return r.event(after, func(ev bcnacceptance.AuditEvent) bool {
+	ev := r.event(after, func(ev bcnacceptance.AuditEvent) bool {
 		if ev.Name != "channel.inbound.persisted" {
 			return false
 		}
-		provider := fmt.Sprint(object(ev.Payload, "correlation")["provider_thread_id"])
-		if r.d.MatchesThread != nil {
-			return r.d.MatchesThread(target, provider)
-		}
-		return provider == target.ProviderThread
+		return r.matchesThread(target, fmt.Sprint(object(ev.Payload, "correlation")["provider_thread_id"]))
 	})
+	r.recordGroupTarget(target)
+	return ev
 }
 
 func (r *suite) send(target Target, outgoing Outgoing) Message {
@@ -377,6 +406,7 @@ func (r *suite) reply(target Target) {
 	if answer.ReplyTo != asked.ID {
 		r.t.Fatalf("reply parent %q, want %q", answer.ReplyTo, asked.ID)
 	}
+	r.recordGroupTarget(target)
 }
 
 func (r *suite) longMessage() {
@@ -518,6 +548,140 @@ func (r *suite) dm() {
 	r.send(r.target, Outgoing{Text: text})
 	r.wait(r.d.DM, func(m Message) bool { return m.Text == text })
 	r.reply(r.d.DM)
+}
+
+func (r *suite) conversationKey() {
+	convs, err := r.fetchConversations()
+	r.check(err)
+	err = verifyConversationKeys(
+		r.groupTargets,
+		r.enabled["dm"] && !r.skip["dm"],
+		r.matchesThread,
+		convs,
+		r.fetchConversation,
+	)
+	r.check(err)
+}
+
+func (r *suite) fetchConversations() ([]map[string]any, error) {
+	var all []map[string]any
+	seen := map[string]bool{}
+	for _, review := range []string{"approved", "pending"} {
+		raw, err := r.node.Remote("conversation", "conversations", r.agent, review, 0, 50)
+		if err != nil {
+			return nil, fmt.Errorf("conversation.conversations(%s): %w", review, err)
+		}
+		page, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("conversation.conversations(%s): unexpected result %T", review, raw)
+		}
+		items, ok := page["conversations"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("conversation.conversations(%s): missing conversations list", review)
+		}
+		for _, entry := range items {
+			conv, ok := entry.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("conversation.conversations(%s): unexpected item %T", review, entry)
+			}
+			tid, _ := conv["thread_id"].(string)
+			if tid == "" {
+				return nil, fmt.Errorf("conversation.conversations(%s): item missing thread_id", review)
+			}
+			if !seen[tid] {
+				seen[tid] = true
+				all = append(all, conv)
+			}
+		}
+	}
+	return all, nil
+}
+
+func (r *suite) fetchConversation(threadID string) (map[string]any, error) {
+	raw, err := r.node.Remote("conversation", "conversation", r.agent, threadID)
+	if err != nil {
+		return nil, fmt.Errorf("conversation.conversation(%s): %w", threadID, err)
+	}
+	detail, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("conversation.conversation(%s): unexpected result %T", threadID, raw)
+	}
+	conv, ok := detail["conversation"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("conversation.conversation(%s): missing conversation object", threadID)
+	}
+	return conv, nil
+}
+
+func verifyConversationKeys(
+	targets []Target,
+	expectDM bool,
+	matches func(Target, string) bool,
+	convs []map[string]any,
+	fetchDetail func(string) (map[string]any, error),
+) error {
+	if len(targets) == 0 {
+		return fmt.Errorf("conversation-key scenario has no recorded group targets")
+	}
+	for _, target := range targets {
+		if target.ConversationKey == "" {
+			return fmt.Errorf("conversation-key scenario requires Target.ConversationKey for target %q", target.ID)
+		}
+		var matched map[string]any
+		for _, conv := range convs {
+			provider, _ := conv["provider_thread_id"].(string)
+			if !matches(target, provider) {
+				continue
+			}
+			if matched != nil {
+				return fmt.Errorf("target %q matched multiple conversations", target.ID)
+			}
+			matched = conv
+		}
+		if matched == nil {
+			providers := make([]string, 0, len(convs))
+			for _, conv := range convs {
+				providers = append(providers, fmt.Sprintf("%v(%v)", conv["provider_thread_id"], conv["kind"]))
+			}
+			return fmt.Errorf("target %q not found in conversation.conversations (have %v)", target.ID, providers)
+		}
+		if kind, _ := matched["kind"].(string); kind != "group" {
+			return fmt.Errorf("target %q conversation kind = %q, want group", target.ID, kind)
+		}
+		if got, ok := matched["conversation_key"].(string); !ok || got != target.ConversationKey {
+			return fmt.Errorf("target %q page conversation_key = %#v, want %q", target.ID, matched["conversation_key"], target.ConversationKey)
+		}
+		tid, _ := matched["thread_id"].(string)
+		detail, err := fetchDetail(tid)
+		if err != nil {
+			return err
+		}
+		if got, ok := detail["conversation_key"].(string); !ok || got != target.ConversationKey {
+			return fmt.Errorf("target %q detail conversation_key = %#v, want %q", target.ID, detail["conversation_key"], target.ConversationKey)
+		}
+	}
+	dmCount := 0
+	for _, conv := range convs {
+		if kind, _ := conv["kind"].(string); kind != "dm" {
+			continue
+		}
+		dmCount++
+		tid, _ := conv["thread_id"].(string)
+		if conv["conversation_key"] != nil {
+			return fmt.Errorf("dm %q page conversation_key = %#v, want nil", tid, conv["conversation_key"])
+		}
+		detail, err := fetchDetail(tid)
+		if err != nil {
+			return err
+		}
+		if detail["conversation_key"] != nil {
+			return fmt.Errorf("dm %q detail conversation_key = %#v, want nil", tid, detail["conversation_key"])
+		}
+	}
+	if expectDM && dmCount == 0 {
+		return fmt.Errorf("conversation-key scenario expected at least one DM conversation")
+	}
+	return nil
 }
 
 func (r *suite) quote(original Message, text string, backfill bool) {
