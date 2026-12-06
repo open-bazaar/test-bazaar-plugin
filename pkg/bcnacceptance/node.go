@@ -109,7 +109,7 @@ func (n *RunningBCN) endpointReady() bool {
 		// a named pipe has no file to look for; the first audit event shows the node runs
 		return len(n.Events()) > 0
 	}
-	conn, err := net.DialTimeout("unix", filepath.Join(n.homeDir, "bcn.sock"), time.Second)
+	conn, err := net.DialTimeout("unix", filepath.Join(DataDir(n.homeDir), "bcn.sock"), time.Second)
 	if err != nil {
 		return false
 	}
@@ -295,7 +295,7 @@ func RemoteCall(homeDir, service, method string, args ...any) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", filepath.Join(homeDir, "bcn.sock"))
+	conn, err := d.DialContext(ctx, "unix", filepath.Join(DataDir(homeDir), "bcn.sock"))
 	if err != nil {
 		return nil, fmt.Errorf("dial bcn IPC: %w", err)
 	}

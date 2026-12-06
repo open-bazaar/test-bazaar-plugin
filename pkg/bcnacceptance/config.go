@@ -77,13 +77,19 @@ func PackageEmbedFS(fsys fs.FS, subdir, outZip string) ([]string, error) {
 	return rels, nil
 }
 
-// CopyFixtureAttachment writes fixtures/harness/attachment.txt into homeDir/workspaces/agentID.
+// DataDir is where a node started with --home homeDir keeps its data:
+// config.toml, bcn.sock, node.sqlite3 and the agent workspaces.
+func DataDir(homeDir string) string {
+	return filepath.Join(homeDir, ".bcn")
+}
+
+// CopyFixtureAttachment writes fixtures/harness/attachment.txt into the agent's workspace.
 func CopyFixtureAttachment(fsys fs.FS, homeDir, agentID string) ([]byte, error) {
 	raw, err := fs.ReadFile(fsys, "harness/attachment.txt")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded fixture attachment: %w", err)
 	}
-	wsDir := filepath.Join(homeDir, "workspaces", agentID)
+	wsDir := filepath.Join(DataDir(homeDir), "workspaces", agentID)
 	if err := os.MkdirAll(wsDir, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir agent workspace: %w", err)
 	}
@@ -123,7 +129,7 @@ func Provider(kind string, options map[string]any) map[string]any {
 	return p
 }
 
-// WriteNodeConfig writes homeDir/config.toml for agents. Logs go to the node's
+// WriteNodeConfig writes the node's config.toml for agents. Logs go to the node's
 // stderr as JSON lines, where RunningBCN reads the audit events from.
 func WriteNodeConfig(homeDir string, agents ...NodeAgent) error {
 	doc := struct {
@@ -139,10 +145,10 @@ func WriteNodeConfig(homeDir string, agents ...NodeAgent) error {
 	if err := toml.NewEncoder(&buf).Encode(doc); err != nil {
 		return fmt.Errorf("encode config.toml: %w", err)
 	}
-	if err := os.MkdirAll(homeDir, 0o700); err != nil {
+	if err := os.MkdirAll(DataDir(homeDir), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(homeDir, "config.toml"), buf.Bytes(), 0o600)
+	return os.WriteFile(filepath.Join(DataDir(homeDir), "config.toml"), buf.Bytes(), 0o600)
 }
 
 // WriteChannelNodeConfig writes a config.toml whose agent speaks through the channel

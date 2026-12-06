@@ -352,7 +352,7 @@ func main() {
 	homeDir := filepath.Join(tmp, "home")
 	cliHome := filepath.Join(tmp, "cli-home")
 	const agentID = "assistant"
-	workspaceDir := filepath.Join(homeDir, "workspaces", agentID)
+	workspaceDir := filepath.Join(bcnacceptance.DataDir(homeDir), "workspaces", agentID)
 	for _, dir := range []string{workspaceDir, cliHome} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			fatal("mkdir %s: %v", dir, err)
@@ -529,7 +529,7 @@ func main() {
 		// start from an empty node so unread messages from the previous run do not
 		// wake the agent again
 		for _, suffix := range []string{"", "-wal", "-shm"} {
-			_ = os.Remove(filepath.Join(homeDir, "node.sqlite3"+suffix))
+			_ = os.Remove(filepath.Join(bcnacceptance.DataDir(homeDir), "node.sqlite3"+suffix))
 		}
 		startNode()
 	}
