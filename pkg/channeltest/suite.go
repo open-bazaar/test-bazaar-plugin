@@ -131,7 +131,7 @@ func (r *suite) run() {
 	r.check(os.MkdirAll(r.artifacts, 0o700))
 	tmp := r.t.TempDir()
 	r.home, r.agent = filepath.Join(tmp, "home"), r.d.Name+"-test"
-	r.workspace = filepath.Join(r.home, "workspaces", r.agent)
+	r.workspace = filepath.Join(bcnacceptance.DataDir(r.home), "workspaces", r.agent)
 	for _, source := range []string{pluginDir, fixtureDir} {
 		zip := filepath.Join(tmp, filepath.Base(source)+".zip")
 		_, err := bcnacceptance.PackagePluginDir(source, zip)

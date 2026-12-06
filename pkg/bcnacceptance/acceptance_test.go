@@ -180,7 +180,7 @@ func TestWriteHarnessNodeConfig(t *testing.T) {
 		Logging map[string]any
 		Agents  []NodeAgent
 	}
-	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &doc); err != nil {
+	if _, err := toml.DecodeFile(filepath.Join(DataDir(home), "config.toml"), &doc); err != nil {
 		t.Fatal(err)
 	}
 	if doc.Logging["format"] != "json" || len(doc.Agents) != 1 {
