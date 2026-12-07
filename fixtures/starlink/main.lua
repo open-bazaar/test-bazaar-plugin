@@ -22,7 +22,9 @@ bcn.start({
 		post(line)
 	end,
 	event = function(record)
+		-- events carry no audit stamp; observing them here is when the tap saw them
 		record.level = "info"
+		record.observed_at_ms = bcn.now()
 		post(bcn.json.encode(record))
 	end,
 })
