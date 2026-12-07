@@ -2,6 +2,7 @@ package bcnacceptance
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,7 +160,7 @@ func TestLocaleManifestRefusals(t *testing.T) {
 }
 
 func TestFixtureManifests(t *testing.T) {
-	for _, dir := range []string{"channel", "harness"} {
+	for _, dir := range []string{"channel", "harness", "starlink"} {
 		m, err := ParsePluginManifest(filepath.Join("..", "..", "fixtures", dir))
 		if err != nil {
 			t.Fatalf("fixtures/%s: %v", dir, err)
@@ -172,18 +173,25 @@ func TestFixtureManifests(t *testing.T) {
 
 func TestWriteHarnessNodeConfig(t *testing.T) {
 	home := t.TempDir()
+	tap, err := NewAuditTap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tap.Close()
 	if err := WriteHarnessNodeConfig(home, "assistant", "codex", "http://127.0.0.1:1", "danger-full-access", 2,
-		map[string]any{"model": "m", "api_key": "k", "unset": nil}); err != nil {
+		map[string]any{"model": "m", "api_key": "k", "unset": nil}, tap); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
-		Logging map[string]any
-		Agents  []NodeAgent
+		Logging  map[string]any
+		Agents   []NodeAgent
+		Starlink []map[string]any
 	}
 	if _, err := toml.DecodeFile(filepath.Join(DataDir(home), "config.toml"), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Logging["format"] != "json" || len(doc.Agents) != 1 {
+	if doc.Logging["format"] != "json" || len(doc.Agents) != 1 || len(doc.Starlink) != 1 ||
+		doc.Starlink[0]["kind"] != FixtureAuditTap || doc.Starlink[0]["server"] != tap.URL() {
 		t.Fatalf("doc = %+v", doc)
 	}
 	a := doc.Agents[0]
@@ -198,14 +206,29 @@ func TestWriteHarnessNodeConfig(t *testing.T) {
 	}
 }
 
-func TestParseAuditLine(t *testing.T) {
-	line := `{"time":"2026-12-01T00:00:00Z","level":"info","message":"{\"context\":{\"session_id\":\"s1\"},\"event_name\":\"harness.completed\",\"payload\":{\"session_id\":\"s1\",\"payload\":{\"type\":\"completed\"}},\"sequence\":7}","publisher":"audit"}`
-	ev, ok := parseAuditLine([]byte(line))
-	if !ok || ev.Name != "harness.completed" || ev.Seq != 7 || ev.Str("session_id") != "s1" {
-		t.Fatalf("ev = %+v ok=%v", ev, ok)
+func TestAuditTapCollectsRecordsPerRun(t *testing.T) {
+	tap, err := NewAuditTap()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := parseAuditLine([]byte(`{"level":"info","message":"hello","publisher":"agent"}`)); ok {
-		t.Fatal("a non-audit log line parsed as an audit event")
+	defer tap.Close()
+	post := func(body string) {
+		t.Helper()
+		res, err := http.Post(tap.URL()+"/audit", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	post(`{"event_name":"harness.completed","context":{"session_id":"s0"},"payload":{}}`)
+	run := &RunningBCN{tap: tap, base: tap.count()}
+	post(`{"context":{"session_id":"s1"},"event_name":"harness.completed","payload":{"session_id":"s1","payload":{"type":"completed"}},"sequence":7}`)
+	post(`not json`)
+	post(`{"event_name":"harness.source.received","context":{"session_id":"s1"},"payload":{"sequence":1}}`)
+	evs := run.Events()
+	if len(evs) != 2 || evs[0].Name != "harness.completed" || evs[0].Seq != 7 || evs[0].Str("session_id") != "s1" ||
+		evs[1].Name != "harness.source.received" {
+		t.Fatalf("events = %+v", evs)
 	}
 }
 
