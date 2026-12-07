@@ -292,13 +292,13 @@ func (r *suite) start(direct bool, label string) {
 		// Full access automatically approves requests before they reach a channel.
 		sandbox = "workspace-write"
 	}
-	r.check(bcnacceptance.WriteNodeConfig(r.home, bcnacceptance.NodeAgent{
+	r.check(bcnacceptance.WriteNodeConfig(r.home, nil, bcnacceptance.NodeAgent{
 		ID: r.agent, Name: "Channel Test", Mode: "dangerous_individual", Sandbox: sandbox,
 		Channel: []map[string]any{bcnacceptance.Provider(r.d.Name, opts)},
 		Harness: []map[string]any{bcnacceptance.Provider(bcnacceptance.FixtureHarness, harness)},
 	}))
 	var err error
-	r.node, err = bcnacceptance.StartBCNNode(r.bin, r.home, env, filepath.Join(r.artifacts, "node-"+label+".log"))
+	r.node, err = bcnacceptance.StartBCNNode(r.bin, r.home, env, filepath.Join(r.artifacts, "node-"+label+".log"), nil)
 	r.check(err)
 	ev := r.event(0, func(ev bcnacceptance.AuditEvent) bool { return ev.Name == "channel.connection.connected" })
 	id := fmt.Sprint(object(ev.Payload, "identity")["id"])

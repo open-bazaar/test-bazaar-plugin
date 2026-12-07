@@ -2,7 +2,6 @@ package bcnacceptance
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +15,8 @@ import (
 	"time"
 )
 
-// AuditEvent is one record of bcn's .audit service, as the node logs it.
+// AuditEvent is one record of bcn's .audit service, or one harness event, as the
+// e2e-audit-tap starlink forwards it.
 type AuditEvent struct {
 	ID           string          `json:"id"`
 	RunID        string          `json:"run_id"`
@@ -42,8 +42,8 @@ func (e AuditEvent) Str(key string) string {
 	return ""
 }
 
-// RunningBCN is a `bcn run` child process. Its stderr carries the node's JSON log,
-// from which the audit events are read.
+// RunningBCN is a `bcn run` child process. Its stderr carries the node's JSON log;
+// its audit records and harness events arrive through its AuditTap.
 type RunningBCN struct {
 	homeDir string
 	logPath string
@@ -56,16 +56,15 @@ type RunningBCN struct {
 	exitErr error
 	stopped bool
 
-	evMu   sync.Mutex
-	offset int64
-	tail   []byte
-	events []AuditEvent
+	// tap receives this run's audit records from base on
+	tap  *AuditTap
+	base int
 }
 
 // StartBCNNode launches `bcn --home <homeDir> run`, logging to logPath, and waits until
 // its IPC endpoint is up. Write the configuration with WriteNodeConfig first so the
 // log is JSON.
-func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath string) (*RunningBCN, error) {
+func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath string, tap *AuditTap) (*RunningBCN, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir log dir: %w", err)
 	}
@@ -81,7 +80,10 @@ func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath st
 		_ = lf.Close()
 		return nil, fmt.Errorf("start bcn run: %w", err)
 	}
-	node := &RunningBCN{homeDir: homeDir, logPath: logPath, cmd: cmd, logFile: lf, done: make(chan error, 1)}
+	node := &RunningBCN{homeDir: homeDir, logPath: logPath, cmd: cmd, logFile: lf, done: make(chan error, 1), tap: tap}
+	if tap != nil {
+		node.base = tap.count()
+	}
 	go func() {
 		err := cmd.Wait()
 		node.mu.Lock()
@@ -176,60 +178,13 @@ func (n *RunningBCN) LogText() string {
 	return string(raw)
 }
 
-// logLine is a phuslu/log JSON record; audit records are its message.
-type logLine struct {
-	Message   string `json:"message"`
-	Msg       string `json:"msg"`
-	Publisher string `json:"publisher"`
-}
-
-// Events reads the audit events the node has logged so far, in order.
+// Events returns the audit records and harness events this node run has sent to its
+// tap so far, in order.
 func (n *RunningBCN) Events() []AuditEvent {
-	n.evMu.Lock()
-	defer n.evMu.Unlock()
-	f, err := os.Open(n.logPath)
-	if err == nil {
-		if _, err := f.Seek(n.offset, 0); err == nil {
-			var buf bytes.Buffer
-			read, _ := buf.ReadFrom(f)
-			n.offset += read
-			data := append(n.tail, buf.Bytes()...)
-			end := bytes.LastIndexByte(data, '\n')
-			if end < 0 {
-				n.tail = data
-			} else {
-				n.tail = append([]byte(nil), data[end+1:]...)
-				sc := bufio.NewScanner(bytes.NewReader(data[:end+1]))
-				sc.Buffer(make([]byte, 64<<10), 64<<20)
-				for sc.Scan() {
-					if ev, ok := parseAuditLine(sc.Bytes()); ok {
-						n.events = append(n.events, ev)
-					}
-				}
-			}
-		}
-		_ = f.Close()
+	if n.tap == nil {
+		return nil
 	}
-	return append([]AuditEvent(nil), n.events...)
-}
-
-func parseAuditLine(line []byte) (AuditEvent, bool) {
-	var l logLine
-	if len(line) == 0 || line[0] != '{' || json.Unmarshal(line, &l) != nil || l.Publisher != "audit" {
-		return AuditEvent{}, false
-	}
-	msg := l.Message
-	if msg == "" {
-		msg = l.Msg
-	}
-	var ev AuditEvent
-	if json.Unmarshal([]byte(msg), &ev) != nil || ev.Name == "" {
-		return AuditEvent{}, false
-	}
-	if len(ev.RawPayload) > 0 && ev.RawPayload[0] == '{' {
-		_ = json.Unmarshal(ev.RawPayload, &ev.Payload)
-	}
-	return ev, true
+	return n.tap.since(n.base)
 }
 
 // EventCount is how many audit events were logged so far; pass it to EventsSince.

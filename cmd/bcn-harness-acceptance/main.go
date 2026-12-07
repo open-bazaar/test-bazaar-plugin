@@ -388,13 +388,17 @@ func main() {
 
 	pluginZip := filepath.Join(tmp, manifest.Name+".zip")
 	channelZip := filepath.Join(tmp, bcnacceptance.FixtureChannel+".zip")
+	tapZip := filepath.Join(tmp, bcnacceptance.FixtureAuditTap+".zip")
 	if _, err := bcnacceptance.PackagePluginDir(absPluginDir, pluginZip); err != nil {
 		fatal("package harness plugin: %v", err)
 	}
 	if _, err := bcnacceptance.PackagePluginDir(filepath.Join(repoRoot, "fixtures", "channel"), channelZip); err != nil {
 		fatal("package channel fixture: %v", err)
 	}
-	for _, zip := range []string{pluginZip, channelZip} {
+	if _, err := bcnacceptance.PackagePluginDir(filepath.Join(repoRoot, "fixtures", "starlink"), tapZip); err != nil {
+		fatal("package audit tap fixture: %v", err)
+	}
+	for _, zip := range []string{pluginZip, channelZip, tapZip} {
 		out, err := bcnacceptance.InstallPluginZip(bcnBin, homeDir, zip)
 		if err != nil {
 			fatal("install %s: %v", filepath.Base(zip), err)
@@ -404,6 +408,11 @@ func main() {
 
 	chSrv := bcnacceptance.NewE2EChannelServer()
 	defer chSrv.Close()
+	tap, err := bcnacceptance.NewAuditTap()
+	if err != nil {
+		fatal("start audit tap: %v", err)
+	}
+	defer tap.Close()
 
 	nodeEnv := map[string]string{
 		"AI_GATEWAY_BASE_URL": gatewayURL,
@@ -439,7 +448,7 @@ func main() {
 			_ = os.WriteFile(filepath.Join(workspaceDir, fname), []byte("Keep replies clear.\n"), 0o644)
 		}
 	}
-	if err := bcnacceptance.WriteHarnessNodeConfig(homeDir, agentID, manifest.Name, chSrv.URL(), sandbox, idleTimeout, opts); err != nil {
+	if err := bcnacceptance.WriteHarnessNodeConfig(homeDir, agentID, manifest.Name, chSrv.URL(), sandbox, idleTimeout, opts, tap); err != nil {
 		fatal("write config.toml: %v", err)
 	}
 
@@ -462,7 +471,7 @@ func main() {
 		nodeMu.Unlock()
 		connected := chSrv.Connected()
 		logPath := filepath.Join(artDir, fmt.Sprintf("node-%d.log", runIdx))
-		n, err := bcnacceptance.StartBCNNode(bcnBin, homeDir, nodeEnv, logPath)
+		n, err := bcnacceptance.StartBCNNode(bcnBin, homeDir, nodeEnv, logPath, tap)
 		if err != nil {
 			fatal("start bcn: %v", err)
 		}

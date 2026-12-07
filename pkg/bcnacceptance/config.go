@@ -130,16 +130,21 @@ func Provider(kind string, options map[string]any) map[string]any {
 }
 
 // WriteNodeConfig writes the node's config.toml for agents. Logs go to the node's
-// stderr as JSON lines, where RunningBCN reads the audit events from.
-func WriteNodeConfig(homeDir string, agents ...NodeAgent) error {
+// stderr as JSON lines; with a tap, the e2e-audit-tap starlink forwards the audit
+// records and harness events to it.
+func WriteNodeConfig(homeDir string, tap *AuditTap, agents ...NodeAgent) error {
 	doc := struct {
-		Version string         `toml:"version"`
-		Logging map[string]any `toml:"logging"`
-		Agents  []NodeAgent    `toml:"agents"`
+		Version  string           `toml:"version"`
+		Logging  map[string]any   `toml:"logging"`
+		Agents   []NodeAgent      `toml:"agents"`
+		Starlink []map[string]any `toml:"starlink,omitempty"`
 	}{
 		Version: "6",
 		Logging: map[string]any{"format": "json", "level": "info"},
 		Agents:  agents,
+	}
+	if tap != nil {
+		doc.Starlink = []map[string]any{Provider(FixtureAuditTap, map[string]any{"server": tap.URL()})}
 	}
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(doc); err != nil {
@@ -157,7 +162,7 @@ func WriteChannelNodeConfig(homeDir, agentID, agentName, channelName string, opt
 	if agentName == "" {
 		agentName = "Channel Test"
 	}
-	return WriteNodeConfig(homeDir, NodeAgent{
+	return WriteNodeConfig(homeDir, nil, NodeAgent{
 		ID: agentID, Name: agentName, Mode: "dangerous_individual", Sandbox: "danger-full-access",
 		Channel: []map[string]any{Provider(channelName, opts)},
 		Harness: []map[string]any{Provider(FixtureHarness, nil)},
@@ -165,12 +170,13 @@ func WriteChannelNodeConfig(homeDir, agentID, agentName, channelName string, opt
 }
 
 // WriteHarnessNodeConfig writes a config.toml whose agent runs the harness plugin
-// harnessName with opts and speaks through the e2e-channel fixture at serverURL.
-func WriteHarnessNodeConfig(homeDir, agentID, harnessName, serverURL, sandbox string, idleTimeout float64, opts map[string]any) error {
+// harnessName with opts and speaks through the e2e-channel fixture at serverURL, with
+// the node's audit records and harness events forwarded to tap.
+func WriteHarnessNodeConfig(homeDir, agentID, harnessName, serverURL, sandbox string, idleTimeout float64, opts map[string]any, tap *AuditTap) error {
 	if sandbox == "" {
 		sandbox = "workspace-write"
 	}
-	return WriteNodeConfig(homeDir, NodeAgent{
+	return WriteNodeConfig(homeDir, tap, NodeAgent{
 		ID: agentID, Name: "Assistant", Mode: "session", Sandbox: sandbox, IdleTimeout: idleTimeout,
 		Channel: []map[string]any{Provider(FixtureChannel, map[string]any{"server": serverURL})},
 		Harness: []map[string]any{Provider(harnessName, opts)},
