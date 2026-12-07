@@ -204,7 +204,7 @@ jobs:
           exit 1
 
       - name: Gateway
-        uses: yuchanns/setup-ai-gateway@v0
+        uses: yuchanns/setup-ai-gateway@v1
         id: gateway
         with:
           context-size: ${{ inputs.gateway-context-size }}
