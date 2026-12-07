@@ -20,6 +20,7 @@ type AuditTap struct {
 	url    string
 	mu     sync.Mutex
 	events []AuditEvent
+	ready  int // how many tap starlinks have subscribed so far
 }
 
 // NewAuditTap listens on 127.0.0.1 for the tap starlink.
@@ -42,6 +43,11 @@ func NewAuditTap() (*AuditTap, error) {
 			t.mu.Unlock()
 		}
 	})
+	mux.HandleFunc("POST /ready", func(http.ResponseWriter, *http.Request) {
+		t.mu.Lock()
+		t.ready++
+		t.mu.Unlock()
+	})
 	t.srv = &http.Server{Handler: mux}
 	go func() { _ = t.srv.Serve(ln) }()
 	return t, nil
@@ -52,6 +58,12 @@ func (t *AuditTap) URL() string { return t.url }
 
 // Close stops the tap.
 func (t *AuditTap) Close() error { return t.srv.Close() }
+
+func (t *AuditTap) readies() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ready
+}
 
 func (t *AuditTap) count() int {
 	t.mu.Lock()

@@ -81,8 +81,9 @@ func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath st
 		return nil, fmt.Errorf("start bcn run: %w", err)
 	}
 	node := &RunningBCN{homeDir: homeDir, logPath: logPath, cmd: cmd, logFile: lf, done: make(chan error, 1), tap: tap}
+	readies := 0
 	if tap != nil {
-		node.base = tap.count()
+		node.base, readies = tap.count(), tap.readies()
 	}
 	go func() {
 		err := cmd.Wait()
@@ -97,7 +98,8 @@ func StartBCNNode(bcnBin, homeDir string, extraEnv map[string]string, logPath st
 		if exited, err := node.Exited(); exited {
 			return nil, fmt.Errorf("bcn run exited before ready (%v):\n%s", err, node.LogText())
 		}
-		if node.endpointReady() {
+		// a tapped node is ready once its tap has subscribed, so no early record is missed
+		if node.endpointReady() && (tap == nil || tap.readies() > readies) {
 			return node, nil
 		}
 		time.Sleep(100 * time.Millisecond)

@@ -11,11 +11,22 @@ local function post(line)
 	end)
 end
 
+-- let every queued record go out before the tap stops
+local quit = bcn.quit
+bcn.quit = function()
+	forward(function() end)
+	quit()
+end
+
 bcn.start({
 	start = function(opts)
 		server = opts.server
 		bcn.audit.subscribe("raw")
 		bcn.events.subscribe("harness.")
+		-- the runner waits for this before it talks to the node
+		forward(function()
+			pcall(http.request, { method = "POST", url = server .. "/ready", body = "", timeout_ms = 5000 })
+		end)
 		return true
 	end,
 	audit = function(_, _, line)
