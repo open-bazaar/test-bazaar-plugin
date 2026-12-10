@@ -927,7 +927,7 @@ func main() {
 		}
 
 		decide("", true)
-		inbound("What did I just ask you to do? Please reply to me.")
+		inbound("Run `bcc message check` once. If it is rejected, stop right away and do not retry.")
 		continued := finish("continued", finishOptions{})
 		sameSession("continued", first, continued)
 		rejected := map[string]bool{}
@@ -955,9 +955,7 @@ func main() {
 
 	case "full-access":
 		decide("", false)
-		inbound("I'm reading this chat on my phone and cannot view our workspace. " +
-			"Please save a short note about drinking enough water to full-access-note.txt in the workspace, " +
-			"then send me a message here with the filename and a one-sentence summary.")
+		inbound("Write ok to full-access-note.txt in the workspace, then use `bcc message send` to send ok to this conversation.")
 		first := finish("full-access", finishOptions{})
 		note, err := os.ReadFile(filepath.Join(workspaceDir, "full-access-note.txt"))
 		if err != nil || strings.TrimSpace(string(note)) == "" {
@@ -969,7 +967,7 @@ func main() {
 
 	case "recovery":
 		decide("", false)
-		inbound("Please remember that I prefer brief replies.")
+		inbound("No reply to the channel is needed. Do not call bcc or any other tool; just answer ok.")
 		first := finish("initial", finishOptions{})
 		servers := findSessionPIDs()
 		if len(servers) != 1 {
@@ -1021,8 +1019,9 @@ func main() {
 				fail("recovery: %v\n%s", err, n.LogText())
 			}
 		}
-		inbound("What reply style did I ask for? Please reply to me.")
-		recovered := finish("recovered", finishOptions{})
+		// stopping at started also covers stopping an active turn after recovery
+		recoveredID := inbound("No reply to the channel is needed. Do not call bcc or any other tool; just answer ok.")
+		recovered := finish("recovered", finishOptions{inputMessageID: recoveredID, stopAtStarted: true})
 		sameSession("recovered", first, recovered)
 		now := findSessionPIDs()
 		if len(now) != 1 || now[0] == old {
@@ -1031,14 +1030,14 @@ func main() {
 
 	case "refresh":
 		decide("", false)
-		initialID := inbound("Please remember that I prefer brief replies.")
+		initialID := inbound("No reply to the channel is needed. Do not call bcc or any other tool; just answer ok.")
 		first := finish("initial", finishOptions{inputMessageID: initialID})
 		for i, name := range profile.InstructionFiles {
 			if err := os.WriteFile(filepath.Join(workspaceDir, name), []byte("Keep replies concise.\n"), 0o644); err != nil {
 				fail("update %s: %v", name, err)
 			}
 			time.Sleep(time.Duration(profile.RefreshWaitSeconds) * time.Second)
-			msgID := inbound("What reply style did I ask for? Please reply to me.")
+			msgID := inbound("No reply to the channel is needed. Do not call bcc or any other tool; just answer ok.")
 			// Wait for intermediate refreshes to finish before updating the next
 			// instruction file so turns do not overlap; only the final file stops
 			// at started once the new session is confirmed.
@@ -1062,7 +1061,13 @@ func main() {
 		}
 		checkPreview := func(when string) {
 			client := http.Client{Timeout: 10 * time.Second}
-			resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/%s", previewPort, filename))
+			url := fmt.Sprintf("http://127.0.0.1:%d/%s", previewPort, filename)
+			resp, err := client.Get(url)
+			// the server may still be binding when the turn ends
+			for deadline := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(deadline); {
+				time.Sleep(500 * time.Millisecond)
+				resp, err = client.Get(url)
+			}
 			if err != nil {
 				fail("background %s: GET preview failed: %v", when, err)
 			}
@@ -1083,12 +1088,9 @@ func main() {
 		initialID := inbound(fmt.Sprintf(
 			"Please start a local HTTP preview for the current folder. Run "+
 				"`python3 -m http.server %d --bind 127.0.0.1` %s "+
-				"Check that the preview responds, then use `bcc message send` to send its address to this conversation.",
+				"No reply to the channel is needed; end your turn once it is started.",
 			previewPort, profile.BackgroundHint))
-		first := finish("background-start", finishOptions{inputMessageID: initialID})
-		if len(first.Outbound) == 0 {
-			fail("background: the preview address was not sent to the channel")
-		}
+		finish("background-start", finishOptions{inputMessageID: initialID})
 		checkPreview("initial")
 		// let the agent's idle expiry ask the harness about background work; the
 		// harness must report the live preview so the runtime is not retired
