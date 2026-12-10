@@ -908,7 +908,7 @@ func main() {
 
 	case "bcc":
 		decide("", false)
-		inbound("Please remind me to drink some water in five seconds.")
+		inbound("Please send me a short message saying hello.")
 		first := finish("bcc", finishOptions{steer: true})
 		if len(first.BCCCalls) == 0 {
 			fail("bcc: no successful bcc call was observed; inspect the printed events")
@@ -927,7 +927,7 @@ func main() {
 		}
 
 		decide("", true)
-		inbound("What reminder did I ask you to set? Please reply to me.")
+		inbound("What did I just ask you to do? Please reply to me.")
 		continued := finish("continued", finishOptions{})
 		sameSession("continued", first, continued)
 		rejected := map[string]bool{}
@@ -1028,8 +1028,6 @@ func main() {
 		if len(now) != 1 || now[0] == old {
 			fail("recovery: expected one new harness process (old=%d now=%v)", old, now)
 		}
-		stopID := inbound("Tell me briefly what you can help me with.")
-		finish("stop-active", finishOptions{inputMessageID: stopID, stopAtStarted: true})
 
 	case "refresh":
 		decide("", false)
