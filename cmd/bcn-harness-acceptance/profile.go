@@ -34,7 +34,7 @@ type HarnessProfile struct {
 	BackgroundHint        string         `json:"background_hint,omitempty"`
 	PrepareScript         string         `json:"prepare_script,omitempty"`
 	VerifySourceAudit     bool           `json:"verify_source_audit,omitempty"`
-	VerifyModelUpdated    string         `json:"verify_model_updated,omitempty"`
+	VerifyModelUpdated    bool           `json:"verify_model_updated,omitempty"`
 	CommandDetailMode     string         `json:"command_detail_mode,omitempty"`
 	VerifyMCPDetail       bool           `json:"verify_mcp_detail,omitempty"`
 }

@@ -21,10 +21,10 @@ func makeAudit(name string, observedMs int64, ctx map[string]any, payload any) b
 	}
 }
 
-func codexProfile() HarnessProfile {
+func auditProfile() HarnessProfile {
 	return HarnessProfile{
 		VerifySourceAudit:  true,
-		VerifyModelUpdated: "codex",
+		VerifyModelUpdated: true,
 		CommandDetailMode:  "exit_and_cwd",
 	}
 }
@@ -71,8 +71,20 @@ func TestVerifyAuditInvariantsPass(t *testing.T) {
 			"source_id": "src1", "sequence": 2, "returncode": rc,
 		}),
 	}
-	if err := verifyAuditInvariants(events, codexProfile()); err != nil {
+	if err := verifyAuditInvariants(events, auditProfile()); err != nil {
 		t.Fatalf("verifyAuditInvariants failed: %v", err)
+	}
+	// Model reporting works without source audit enabled and without harness-specific wire parsing.
+	modelOnly := []bcnacceptance.AuditEvent{
+		makeAudit("harness.model.updated", 1015, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{"type": "model.updated", "model": "any-provider/any-model"},
+		}),
+		makeAudit("harness.completed", 1030, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{"type": "completed"},
+		}),
+	}
+	if err := verifyAuditInvariants(modelOnly, HarnessProfile{VerifyModelUpdated: true}); err != nil {
+		t.Fatalf("verifyAuditInvariants model-only failed: %v", err)
 	}
 	// Opt-out profile skips all checks cleanly.
 	if err := verifyAuditInvariants(nil, HarnessProfile{}); err != nil {
@@ -94,15 +106,26 @@ func TestVerifyAuditInvariantsCatchesViolations(t *testing.T) {
 			"payload": map[string]any{"type": "completed"},
 		}),
 	}
-	if err := verifyAuditInvariants(base, codexProfile()); err == nil || !strings.Contains(err.Error(), "close") {
+	if err := verifyAuditInvariants(base, auditProfile()); err == nil || !strings.Contains(err.Error(), "close") {
 		t.Fatalf("expected close mismatch error, got %v", err)
 	}
 	withClose := append(append([]bcnacceptance.AuditEvent(nil), base...),
 		makeAudit("harness.source.closed", 1040, map[string]any{"session_id": "s1"}, map[string]any{
 			"source_id": "src1", "sequence": 2, "returncode": 0,
 		}))
-	if err := verifyAuditInvariants(withClose, codexProfile()); err == nil || !strings.Contains(err.Error(), "model.updated") {
+	if err := verifyAuditInvariants(withClose, auditProfile()); err == nil || !strings.Contains(err.Error(), "model.updated") {
 		t.Fatalf("expected missing model.updated error, got %v", err)
+	}
+	blankModel := []bcnacceptance.AuditEvent{
+		makeAudit("harness.model.updated", 1015, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{"type": "model.updated", "model": "   "},
+		}),
+		makeAudit("harness.completed", 1030, map[string]any{"session_id": "s1", "turn_id": "t1"}, map[string]any{
+			"payload": map[string]any{"type": "completed"},
+		}),
+	}
+	if err := verifyAuditInvariants(blankModel, HarnessProfile{VerifyModelUpdated: true}); err == nil || !strings.Contains(err.Error(), "missing model") {
+		t.Fatalf("expected blank model error, got %v", err)
 	}
 }
 

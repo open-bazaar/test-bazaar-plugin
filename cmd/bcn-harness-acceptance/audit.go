@@ -73,13 +73,12 @@ func approvalCallID(a bcnacceptance.ApprovalRecord, field string) string {
 // source event sequence/monotonicity/close parity, model reporting on active turns,
 // and command tool call detail shape.
 func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessProfile) error {
-	if !profile.VerifySourceAudit && profile.VerifyModelUpdated == "" && profile.CommandDetailMode == "" {
+	if !profile.VerifySourceAudit && !profile.VerifyModelUpdated && profile.CommandDetailMode == "" {
 		return nil
 	}
 
 	sources := map[string][]sourceEventPayload{}
 	closed := map[string]sourceClosedPayload{}
-	answered := map[string]map[string]bool{}
 	reported := map[string]map[string]bool{}
 	type turnKey struct{ session, turn string }
 	turns := map[turnKey]bool{}
@@ -87,35 +86,24 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 	for _, ev := range events {
 		switch ev.Name {
 		case "harness.source.sent", "harness.source.received":
-			if !profile.VerifySourceAudit && profile.VerifyModelUpdated == "" {
+			if !profile.VerifySourceAudit {
 				continue
 			}
 			var src sourceEventPayload
 			if err := json.Unmarshal(ev.RawPayload, &src); err != nil {
 				return fmt.Errorf("invalid %s payload: %w", ev.Name, err)
 			}
-			if profile.VerifySourceAudit {
-				if ev.Name != "harness.source."+src.Direction {
-					return fmt.Errorf("source event %s has mismatched direction %q", ev.Name, src.Direction)
-				}
-				sessionID, _ := ev.Context["session_id"].(string)
-				if sessionID == "" {
-					return fmt.Errorf("source event %s missing context.session_id", ev.Name)
-				}
-				if ev.ObservedAtMs < src.OccurredAtMs {
-					return fmt.Errorf("source event %s observed_at_ms (%d) < occurred_at_ms (%d)", ev.Name, ev.ObservedAtMs, src.OccurredAtMs)
-				}
-				sources[src.SourceID] = append(sources[src.SourceID], src)
+			if ev.Name != "harness.source."+src.Direction {
+				return fmt.Errorf("source event %s has mismatched direction %q", ev.Name, src.Direction)
 			}
-			if profile.VerifyModelUpdated != "" && src.Direction == "received" {
-				if model := extractSessionModel(profile.VerifyModelUpdated, src.Data); model != "" {
-					sessionID, _ := ev.Context["session_id"].(string)
-					if answered[sessionID] == nil {
-						answered[sessionID] = map[string]bool{}
-					}
-					answered[sessionID][model] = true
-				}
+			sessionID, _ := ev.Context["session_id"].(string)
+			if sessionID == "" {
+				return fmt.Errorf("source event %s missing context.session_id", ev.Name)
 			}
+			if ev.ObservedAtMs < src.OccurredAtMs {
+				return fmt.Errorf("source event %s observed_at_ms (%d) < occurred_at_ms (%d)", ev.Name, ev.ObservedAtMs, src.OccurredAtMs)
+			}
+			sources[src.SourceID] = append(sources[src.SourceID], src)
 		case "harness.source.closed":
 			if !profile.VerifySourceAudit {
 				continue
@@ -126,21 +114,21 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 			}
 			closed[cl.SourceID] = cl
 		case "harness.content.delta", "harness.tool.started", "harness.completed":
-			if profile.VerifyModelUpdated == "" {
+			if !profile.VerifyModelUpdated {
 				continue
 			}
 			sid, _ := ev.Context["session_id"].(string)
 			tid, _ := ev.Context["turn_id"].(string)
 			turns[turnKey{sid, tid}] = true
 		case "harness.model.updated":
-			if profile.VerifyModelUpdated == "" {
+			if !profile.VerifyModelUpdated {
 				continue
 			}
 			var env turnAuditEnvelope
 			if err := json.Unmarshal(ev.RawPayload, &env); err != nil {
 				return fmt.Errorf("invalid harness.model.updated payload: %w", err)
 			}
-			if env.Payload.Type != "model.updated" || env.Payload.Model == "" {
+			if env.Payload.Type != "model.updated" || strings.TrimSpace(env.Payload.Model) == "" {
 				return fmt.Errorf("harness.model.updated missing model: %s", string(ev.RawPayload))
 			}
 			tid, _ := ev.Context["turn_id"].(string)
@@ -276,82 +264,17 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 		}
 	}
 
-	if profile.VerifyModelUpdated != "" {
+	if profile.VerifyModelUpdated {
 		if len(turns) == 0 {
 			return fmt.Errorf("no harness turn activity audit events recorded")
 		}
 		for tk := range turns {
-			models := reported[tk.turn]
-			if len(models) == 0 {
+			if len(reported[tk.turn]) == 0 {
 				return fmt.Errorf("turn %s (session %s) emitted no harness.model.updated", tk.turn, tk.session)
-			}
-			if expected := answered[tk.session]; len(expected) > 0 {
-				for m := range models {
-					if !expected[m] {
-						return fmt.Errorf("turn %s reported model %q not in session %s models %v", tk.turn, m, tk.session, expected)
-					}
-				}
 			}
 		}
 	}
 	return nil
-}
-
-func extractSessionModel(mode, raw string) string {
-	switch mode {
-	case "codex":
-		var pkt struct {
-			Result map[string]any `json:"result"`
-		}
-		if json.Unmarshal([]byte(raw), &pkt) != nil || pkt.Result == nil {
-			return ""
-		}
-		if _, hasThread := pkt.Result["thread"]; !hasThread {
-			return ""
-		}
-		model, _ := pkt.Result["model"].(string)
-		return model
-	case "claudecode":
-		var pkt struct {
-			Type    string `json:"type"`
-			Subtype string `json:"subtype"`
-			Model   string `json:"model"`
-		}
-		if json.Unmarshal([]byte(raw), &pkt) == nil && pkt.Type == "system" && pkt.Subtype == "init" {
-			return pkt.Model
-		}
-	case "acp":
-		var pkt struct {
-			Method string         `json:"method"`
-			Result map[string]any `json:"result"`
-			Params struct {
-				Update map[string]any `json:"update"`
-			} `json:"params"`
-		}
-		if json.Unmarshal([]byte(raw), &pkt) != nil {
-			return ""
-		}
-		if pkt.Result != nil {
-			return acpCurrentOption(pkt.Result, "model")
-		}
-		if pkt.Method == "session/update" && pkt.Params.Update != nil {
-			return acpCurrentOption(pkt.Params.Update, "model")
-		}
-	}
-	return ""
-}
-
-func acpCurrentOption(obj map[string]any, id string) string {
-	opts, _ := obj["configOptions"].([]any)
-	for _, raw := range opts {
-		opt, _ := raw.(map[string]any)
-		if opt["id"] == id || opt["category"] == id {
-			if v, _ := opt["currentValue"].(string); v != "" {
-				return v
-			}
-		}
-	}
-	return ""
 }
 
 // openSessionSources returns the source_ids observed for sessionID in events
