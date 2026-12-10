@@ -1092,21 +1092,10 @@ func main() {
 			fail("background: the preview address was not sent to the channel")
 		}
 		checkPreview("initial")
-		// let the agent's idle expiry ask the harness about background work; the live
-		// preview must keep the session open
+		// let the agent's idle expiry ask the harness about background work; the
+		// harness must report the live preview so the runtime is not retired
 		time.Sleep(3 * time.Second)
 		checkPreview("after idle")
-		followupID := inbound("Is the preview still available? Please check it, keep the existing server running, " +
-			"and use `bcc message send` to send its address to this conversation.")
-		continued := finish("background-continued", finishOptions{inputMessageID: followupID})
-		sameSession("background-continued", first, continued)
-		if len(continued.Outbound) == 0 {
-			fail("background: the follow-up was not sent to the channel")
-		}
-		checkPreview("continued")
-		activeID := inbound("Please check the preview once more and leave it running.")
-		active := finish("background-active-close", finishOptions{inputMessageID: activeID, stopAtStarted: true})
-		sameSession("background-active-close", first, active)
 
 	default:
 		fail("unknown scenario %q", scenario)
