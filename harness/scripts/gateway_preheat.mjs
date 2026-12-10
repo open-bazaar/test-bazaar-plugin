@@ -52,11 +52,14 @@ async function preheat(body, requestId) {
   if (user < 0) throw new Error('The first acceptance request has no user message');
   // The common prefix ends before any case-specific user content. Template and
   // tokenizer are supplied by the exact running model; no prompt is rewritten.
+  // Harnesses such as Claude Code put their instruction files in leading parts
+  // of the first user message, so only its last part is the case prompt.
+  const content = body.messages[user].content;
   const emptyUser = {
     ...body,
     messages: [
       ...body.messages.slice(0, user),
-      { ...body.messages[user], content: '' },
+      { ...body.messages[user], content: Array.isArray(content) ? content.slice(0, -1) : '' },
     ],
   };
   const [actual, boundary] = await Promise.all([tokens(body), tokens(emptyUser)]);
@@ -65,19 +68,20 @@ async function preheat(body, requestId) {
   if (!length) throw new Error('No model-token prefix is available for preheat');
   const prefix = actual.slice(0, length);
   const prefixHash = sha256(JSON.stringify(prefix));
+  // Keyed by the model only: some harnesses put per-session values (ids, paths,
+  // dates) in their system prompt, so an exact-prefix key never hits again.
+  // llama.cpp reuses the longest common token prefix of a restored slot, and
+  // the warmup below only evaluates the tokens that differ.
   const identity = JSON.parse(readFileSync('/evidence/cache-identity.json', 'utf8'));
-  const key = sha256(JSON.stringify({ identity, prefix_sha256: prefixHash }));
+  const key = sha256(JSON.stringify({ identity }));
   const started = performance.now();
   const found = await post('/restore', { key }, { socketPath: '/evidence/cache.sock' });
   if (found.restored) {
     const restored = await post('/slots/0?action=restore', { filename: 'prefix.bin' });
-    const cache = {
-      key, created: false, prefix_tokens: length, prefix_sha256: prefixHash,
+    record({
+      kind: 'cache.restored', key, prefix_tokens: length, prefix_sha256: prefixHash,
       elapsed_seconds: (performance.now() - started) / 1000, ...restored,
-    };
-    record({ kind: 'cache.restored', ...cache });
-    writeFileSync('/evidence/cache.json', JSON.stringify(cache), { mode: 0o600 });
-    return;
+    });
   }
   record({
     kind: 'warmup.start', request_id: requestId, prefix_tokens: length,
@@ -96,6 +100,11 @@ async function preheat(body, requestId) {
     tokens_evaluated: result.tokens_evaluated, tokens_predicted: result.tokens_predicted,
     discarded_output_characters: result.content?.length ?? 0,
   });
+  if (found.restored) {
+    const cache = { key, created: false, prefix_tokens: length, prefix_sha256: prefixHash };
+    writeFileSync('/evidence/cache.json', JSON.stringify(cache), { mode: 0o600 });
+    return;
+  }
   const saved = await post('/slots/0?action=save', { filename: 'prefix.bin' });
   const cache = {
     key, created: true, prefix_tokens: length, prefix_sha256: prefixHash, ...saved,
