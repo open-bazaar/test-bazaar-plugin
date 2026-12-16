@@ -66,10 +66,32 @@ runs:
         EXTRA_RUN: ${{ inputs.extra-test-run }}
       run: |
         action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd)"
-        export BCN_FIXTURE_CHANNEL_DIR="$action_root/fixtures/channel"
-        export BCN_FIXTURE_HARNESS_DIR="$action_root/fixtures/harness"
-        export BCN_FIXTURE_AUDIT_TAP_DIR="$action_root/fixtures/starlink"
-        cd "$EXTRA_DIR"
+        extra_dir="$(cd "$EXTRA_DIR" && pwd)"
+        if command -v cygpath >/dev/null 2>&1; then
+          action_root_go="$(cygpath -m "$action_root")"
+          extra_dir_go="$(cygpath -m "$extra_dir")"
+        else
+          action_root_go="$action_root"
+          extra_dir_go="$extra_dir"
+        fi
+        export BCN_FIXTURE_CHANNEL_DIR="$action_root_go/fixtures/channel"
+        export BCN_FIXTURE_HARNESS_DIR="$action_root_go/fixtures/harness"
+        export BCN_FIXTURE_AUDIT_TAP_DIR="$action_root_go/fixtures/starlink"
+        work_tmp="$(mktemp -d)"
+        trap 'rm -rf "$work_tmp"' EXIT
+        if [ -f "$action_root/go.mod" ] && [ -f "$extra_dir/go.mod" ]; then
+          if [ "$action_root" = "$extra_dir" ]; then
+            (cd "$work_tmp" && GOWORK=off go work init "$action_root_go")
+          else
+            (cd "$work_tmp" && GOWORK=off go work init "$action_root_go" "$extra_dir_go")
+          fi
+          if command -v cygpath >/dev/null 2>&1; then
+            export GOWORK="$(cygpath -m "$work_tmp/go.work")"
+          else
+            export GOWORK="$work_tmp/go.work"
+          fi
+        fi
+        cd "$extra_dir"
         go vet ./...
         go test -v -timeout 5m -count=1 -run "$EXTRA_RUN" ./...
 
