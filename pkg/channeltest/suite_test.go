@@ -1,13 +1,13 @@
 package channeltest
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
 )
 
 func writeProfile(t *testing.T, p Profile) string {
@@ -133,16 +133,49 @@ func TestVerifyConversationKeys(t *testing.T) {
 	}
 }
 
-func TestResolveAuditTapDir(t *testing.T) {
-	t.Run("env override", func(t *testing.T) {
-		want := filepath.Join(t.TempDir(), "custom-tap")
-		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", want)
-		got, err := resolveAuditTapDir(t.TempDir(), "")
-		if err != nil {
-			t.Fatalf("resolveAuditTapDir: %v", err)
+func zipEntries(t *testing.T, zipPath string) []string {
+	t.Helper()
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open zip %s: %v", zipPath, err)
+	}
+	defer zr.Close()
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+func TestPackageAuditTap(t *testing.T) {
+	writeMinimalTap := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
-		if got != want {
-			t.Fatalf("got %q, want %q", got, want)
+		manifest := "name = \"e2e-audit-tap\"\nversion = \"0.5.0\"\nkind = \"starlink\"\nmain = \"main.lua\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "plugin.toml"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "main.lua"), []byte("return {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "marker.lua"), []byte("-- custom\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("env override", func(t *testing.T) {
+		customDir := filepath.Join(t.TempDir(), "custom-tap")
+		writeMinimalTap(t, customDir)
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", customDir)
+		outZip := filepath.Join(t.TempDir(), "tap.zip")
+		if err := packageAuditTap("", outZip); err != nil {
+			t.Fatalf("packageAuditTap: %v", err)
+		}
+		entries := zipEntries(t, outZip)
+		if !slices.Contains(entries, "marker.lua") {
+			t.Fatalf("entries = %v, want custom marker.lua", entries)
 		}
 	})
 
@@ -154,38 +187,27 @@ func TestResolveAuditTapDir(t *testing.T) {
 		if err := os.MkdirAll(harnessDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(starlinkDir, 0o700); err != nil {
-			t.Fatal(err)
+		writeMinimalTap(t, starlinkDir)
+		outZip := filepath.Join(t.TempDir(), "tap.zip")
+		if err := packageAuditTap(harnessDir, outZip); err != nil {
+			t.Fatalf("packageAuditTap: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(starlinkDir, "plugin.toml"), []byte("name = \"e2e-audit-tap\"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got, err := resolveAuditTapDir(t.TempDir(), harnessDir)
-		if err != nil {
-			t.Fatalf("resolveAuditTapDir: %v", err)
-		}
-		if got != starlinkDir {
-			t.Fatalf("got %q, want %q", got, starlinkDir)
+		entries := zipEntries(t, outZip)
+		if !slices.Contains(entries, "marker.lua") {
+			t.Fatalf("entries = %v, want sibling marker.lua", entries)
 		}
 	})
 
 	t.Run("embedded fallback", func(t *testing.T) {
 		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", "")
 		tmp := t.TempDir()
-		got, err := resolveAuditTapDir(tmp, filepath.Join(tmp, "standalone-harness"))
-		if err != nil {
-			t.Fatalf("resolveAuditTapDir: %v", err)
+		outZip := filepath.Join(tmp, "tap.zip")
+		if err := packageAuditTap(filepath.Join(tmp, "standalone-harness"), outZip); err != nil {
+			t.Fatalf("packageAuditTap: %v", err)
 		}
-		manifest, err := bcnacceptance.ParsePluginManifest(got)
-		if err != nil {
-			t.Fatalf("ParsePluginManifest(%q): %v", got, err)
-		}
-		if manifest.Name != bcnacceptance.FixtureAuditTap || manifest.Kind != "starlink" {
-			t.Fatalf("unexpected manifest: %+v", manifest)
-		}
-		zipPath := filepath.Join(tmp, "tap.zip")
-		if _, err := bcnacceptance.PackagePluginDir(got, zipPath); err != nil {
-			t.Fatalf("PackagePluginDir: %v", err)
+		entries := zipEntries(t, outZip)
+		if !slices.Contains(entries, "plugin.toml") || !slices.Contains(entries, "main.lua") {
+			t.Fatalf("entries = %v, want plugin.toml and main.lua", entries)
 		}
 	})
 }

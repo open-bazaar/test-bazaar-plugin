@@ -9,7 +9,6 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -135,14 +134,11 @@ func (r *suite) run() {
 	tmp := r.t.TempDir()
 	r.home, r.agent = filepath.Join(tmp, "home"), r.d.Name+"-test"
 	r.workspace = filepath.Join(bcnacceptance.DataDir(r.home), "workspaces", r.agent)
-	auditTapDir, err := resolveAuditTapDir(tmp, fixtureDir)
-	r.check(err)
 	for _, pkg := range []struct {
 		name, source string
 	}{
 		{"plugin", pluginDir},
 		{bcnacceptance.FixtureHarness, fixtureDir},
-		{bcnacceptance.FixtureAuditTap, auditTapDir},
 	} {
 		zip := filepath.Join(tmp, pkg.name+".zip")
 		_, err := bcnacceptance.PackagePluginDir(pkg.source, zip)
@@ -150,6 +146,10 @@ func (r *suite) run() {
 		_, err = bcnacceptance.InstallPluginZip(r.bin, r.home, zip)
 		r.check(err)
 	}
+	tapZip := filepath.Join(tmp, bcnacceptance.FixtureAuditTap+".zip")
+	r.check(packageAuditTap(fixtureDir, tapZip))
+	_, err = bcnacceptance.InstallPluginZip(r.bin, r.home, tapZip)
+	r.check(err)
 	r.attachment, err = os.ReadFile(filepath.Join(fixtureDir, "attachment.txt"))
 	r.check(err)
 	r.check(os.MkdirAll(r.workspace, 0o700))
@@ -308,13 +308,20 @@ func (r *suite) start(direct bool, label string) {
 		// Full access automatically approves requests before they reach a channel.
 		sandbox = "workspace-write"
 	}
-	r.check(bcnacceptance.WriteNodeConfig(r.home, r.tap, bcnacceptance.NodeAgent{
-		ID: r.agent, Name: "Channel Test", Mode: "dangerous_individual", Sandbox: sandbox,
-		Channel: []map[string]any{bcnacceptance.Provider(r.d.Name, opts)},
-		Harness: []map[string]any{bcnacceptance.Provider(bcnacceptance.FixtureHarness, harness)},
-	}))
+	// Start the node with only the audit tap first so e2e-audit-tap subscribes
+	// before the channel plugin connects and emits channel.connection.connected.
+	r.check(bcnacceptance.WriteNodeConfig(r.home, r.tap))
 	var err error
 	r.node, err = bcnacceptance.StartBCNNode(r.bin, r.home, env, filepath.Join(r.artifacts, "node-"+label+".log"), r.tap)
+	r.check(err)
+	_, err = r.node.Remote("agent-configuration", "add", map[string]any{
+		"id":      r.agent,
+		"name":    "Channel Test",
+		"mode":    "dangerous_individual",
+		"sandbox": sandbox,
+		"channel": []map[string]any{bcnacceptance.Provider(r.d.Name, opts)},
+		"harness": []map[string]any{bcnacceptance.Provider(bcnacceptance.FixtureHarness, harness)},
+	})
 	r.check(err)
 	ev := r.event(0, func(ev bcnacceptance.AuditEvent) bool { return ev.Name == "channel.connection.connected" })
 	id := fmt.Sprint(object(ev.Payload, "identity")["id"])
@@ -772,40 +779,18 @@ func (r *suite) requestCard() Message {
 	return card
 }
 
-func resolveAuditTapDir(tmp, fixtureDir string) (string, error) {
+func packageAuditTap(fixtureDir, outZip string) error {
 	if dir := strings.TrimSpace(os.Getenv("BCN_FIXTURE_AUDIT_TAP_DIR")); dir != "" {
-		return dir, nil
+		_, err := bcnacceptance.PackagePluginDir(dir, outZip)
+		return err
 	}
 	if fixtureDir != "" {
 		sibling := filepath.Join(filepath.Dir(filepath.Clean(fixtureDir)), "starlink")
 		if info, err := os.Stat(filepath.Join(sibling, "plugin.toml")); err == nil && !info.IsDir() {
-			return sibling, nil
-		}
-	}
-	dst := filepath.Join(tmp, bcnacceptance.FixtureAuditTap)
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return "", fmt.Errorf("create embedded audit tap dir: %w", err)
-	}
-	err := fs.WalkDir(fixtures.FS, "starlink", func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if p == "starlink" {
-			return nil
-		}
-		rel := strings.TrimPrefix(p, "starlink/")
-		target := filepath.Join(dst, filepath.FromSlash(rel))
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		raw, err := fixtures.FS.ReadFile(p)
-		if err != nil {
+			_, err := bcnacceptance.PackagePluginDir(sibling, outZip)
 			return err
 		}
-		return os.WriteFile(target, raw, 0o600)
-	})
-	if err != nil {
-		return "", fmt.Errorf("extract embedded audit tap fixture: %w", err)
 	}
-	return dst, nil
+	_, err := bcnacceptance.PackageEmbedFS(fixtures.FS, "starlink", outZip)
+	return err
 }
