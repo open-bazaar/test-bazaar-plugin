@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -43,11 +44,20 @@ type detailKindEnvelope struct {
 }
 
 type commandDetailPayload struct {
-	Kind     string  `json:"kind"`
-	Command  string  `json:"command"`
-	CWD      string  `json:"cwd"`
-	Output   *string `json:"output"`
-	ExitCode *int64  `json:"exit_code"`
+	Kind     string          `json:"kind"`
+	Command  string          `json:"command"`
+	CWD      string          `json:"cwd"`
+	Output   *string         `json:"output"`
+	ExitCode *int64          `json:"exit_code"`
+	Actions  json.RawMessage `json:"actions"`
+}
+
+func validateCommandActions(eventName, callID string, rawActions json.RawMessage) error {
+	trimmed := bytes.TrimSpace(rawActions)
+	if len(trimmed) > 0 && trimmed[0] != '[' {
+		return fmt.Errorf("%s call %q command detail actions must be a JSON array", eventName, callID)
+	}
+	return nil
 }
 
 // approvalCallID resolves the tool call id from an approval record according to field:
@@ -69,14 +79,10 @@ func approvalCallID(a bcnacceptance.ApprovalRecord, field string) string {
 	return s
 }
 
-// verifyAuditInvariants enforces the opt-in audit checks declared in profile:
-// source event sequence/monotonicity/close parity, model reporting on active turns,
-// and command tool call detail shape.
+// verifyAuditInvariants enforces command detail actions array shape on all
+// harness.tool.{started,completed,failed} events plus the opt-in audit checks
+// declared in profile (source parity, model reporting, and command detail mode).
 func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessProfile) error {
-	if !profile.VerifySourceAudit && !profile.VerifyModelUpdated && profile.CommandDetailMode == "" {
-		return nil
-	}
-
 	sources := map[string][]sourceEventPayload{}
 	closed := map[string]sourceClosedPayload{}
 	reported := map[string]map[string]bool{}
@@ -113,7 +119,7 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 				return fmt.Errorf("invalid harness.source.closed payload: %w", err)
 			}
 			closed[cl.SourceID] = cl
-		case "harness.content.delta", "harness.tool.started", "harness.completed":
+		case "harness.content.delta", "harness.completed":
 			if !profile.VerifyModelUpdated {
 				continue
 			}
@@ -136,9 +142,11 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 				reported[tid] = map[string]bool{}
 			}
 			reported[tid][env.Payload.Model] = true
-		case "harness.tool.completed", "harness.tool.failed":
-			if profile.CommandDetailMode == "" {
-				continue
+		case "harness.tool.started", "harness.tool.completed", "harness.tool.failed":
+			if ev.Name == "harness.tool.started" && profile.VerifyModelUpdated {
+				sid, _ := ev.Context["session_id"].(string)
+				tid, _ := ev.Context["turn_id"].(string)
+				turns[turnKey{sid, tid}] = true
 			}
 			var env turnAuditEnvelope
 			if err := json.Unmarshal(ev.RawPayload, &env); err != nil {
@@ -155,6 +163,12 @@ func verifyAuditInvariants(events []bcnacceptance.AuditEvent, profile HarnessPro
 				var d commandDetailPayload
 				if err := json.Unmarshal(env.Payload.Call.Detail, &d); err != nil {
 					return fmt.Errorf("invalid %s command detail: %w", ev.Name, err)
+				}
+				if err := validateCommandActions(ev.Name, env.Payload.Call.CallID, d.Actions); err != nil {
+					return err
+				}
+				if ev.Name == "harness.tool.started" || profile.CommandDetailMode == "" {
+					continue
 				}
 				completed := ev.Name == "harness.tool.completed"
 				switch profile.CommandDetailMode {
