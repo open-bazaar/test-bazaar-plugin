@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
 )
 
 func writeProfile(t *testing.T, p Profile) string {
@@ -129,4 +131,61 @@ func TestVerifyConversationKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveAuditTapDir(t *testing.T) {
+	t.Run("env override", func(t *testing.T) {
+		want := filepath.Join(t.TempDir(), "custom-tap")
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", want)
+		got, err := resolveAuditTapDir(t.TempDir(), "")
+		if err != nil {
+			t.Fatalf("resolveAuditTapDir: %v", err)
+		}
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("sibling starlink dir", func(t *testing.T) {
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", "")
+		root := t.TempDir()
+		harnessDir := filepath.Join(root, "harness")
+		starlinkDir := filepath.Join(root, "starlink")
+		if err := os.MkdirAll(harnessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(starlinkDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(starlinkDir, "plugin.toml"), []byte("name = \"e2e-audit-tap\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := resolveAuditTapDir(t.TempDir(), harnessDir)
+		if err != nil {
+			t.Fatalf("resolveAuditTapDir: %v", err)
+		}
+		if got != starlinkDir {
+			t.Fatalf("got %q, want %q", got, starlinkDir)
+		}
+	})
+
+	t.Run("embedded fallback", func(t *testing.T) {
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", "")
+		tmp := t.TempDir()
+		got, err := resolveAuditTapDir(tmp, filepath.Join(tmp, "standalone-harness"))
+		if err != nil {
+			t.Fatalf("resolveAuditTapDir: %v", err)
+		}
+		manifest, err := bcnacceptance.ParsePluginManifest(got)
+		if err != nil {
+			t.Fatalf("ParsePluginManifest(%q): %v", got, err)
+		}
+		if manifest.Name != bcnacceptance.FixtureAuditTap || manifest.Kind != "starlink" {
+			t.Fatalf("unexpected manifest: %+v", manifest)
+		}
+		zipPath := filepath.Join(tmp, "tap.zip")
+		if _, err := bcnacceptance.PackagePluginDir(got, zipPath); err != nil {
+			t.Fatalf("PackagePluginDir: %v", err)
+		}
+	})
 }

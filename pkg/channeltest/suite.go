@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-bazaar/test-bazaar-plugin/fixtures"
 	"github.com/open-bazaar/test-bazaar-plugin/pkg/bcnacceptance"
 )
 
@@ -69,6 +71,7 @@ type suite struct {
 	opening                                string
 	enabled, skip                          map[string]bool
 	bin, home, agent, artifacts, workspace string
+	tap                                    *bcnacceptance.AuditTap
 	node                                   *bcnacceptance.RunningBCN
 	target                                 Target
 	groupTargets                           []Target
@@ -132,9 +135,17 @@ func (r *suite) run() {
 	tmp := r.t.TempDir()
 	r.home, r.agent = filepath.Join(tmp, "home"), r.d.Name+"-test"
 	r.workspace = filepath.Join(bcnacceptance.DataDir(r.home), "workspaces", r.agent)
-	for _, source := range []string{pluginDir, fixtureDir} {
-		zip := filepath.Join(tmp, filepath.Base(source)+".zip")
-		_, err := bcnacceptance.PackagePluginDir(source, zip)
+	auditTapDir, err := resolveAuditTapDir(tmp, fixtureDir)
+	r.check(err)
+	for _, pkg := range []struct {
+		name, source string
+	}{
+		{"plugin", pluginDir},
+		{bcnacceptance.FixtureHarness, fixtureDir},
+		{bcnacceptance.FixtureAuditTap, auditTapDir},
+	} {
+		zip := filepath.Join(tmp, pkg.name+".zip")
+		_, err := bcnacceptance.PackagePluginDir(pkg.source, zip)
 		r.check(err)
 		_, err = bcnacceptance.InstallPluginZip(r.bin, r.home, zip)
 		r.check(err)
@@ -143,10 +154,15 @@ func (r *suite) run() {
 	r.check(err)
 	r.check(os.MkdirAll(r.workspace, 0o700))
 	r.check(os.WriteFile(filepath.Join(r.workspace, "attachment.txt"), r.attachment, 0o600))
+	r.tap, err = bcnacceptance.NewAuditTap()
+	r.check(err)
 	r.t.Cleanup(func() {
 		if r.node != nil {
 			r.node.DumpEventsToFile(filepath.Join(r.artifacts, "audit-final.jsonl"))
 			_ = r.node.Stop()
+		}
+		if r.tap != nil {
+			_ = r.tap.Close()
 		}
 		if r.d.Close != nil {
 			r.d.Close()
@@ -292,13 +308,13 @@ func (r *suite) start(direct bool, label string) {
 		// Full access automatically approves requests before they reach a channel.
 		sandbox = "workspace-write"
 	}
-	r.check(bcnacceptance.WriteNodeConfig(r.home, nil, bcnacceptance.NodeAgent{
+	r.check(bcnacceptance.WriteNodeConfig(r.home, r.tap, bcnacceptance.NodeAgent{
 		ID: r.agent, Name: "Channel Test", Mode: "dangerous_individual", Sandbox: sandbox,
 		Channel: []map[string]any{bcnacceptance.Provider(r.d.Name, opts)},
 		Harness: []map[string]any{bcnacceptance.Provider(bcnacceptance.FixtureHarness, harness)},
 	}))
 	var err error
-	r.node, err = bcnacceptance.StartBCNNode(r.bin, r.home, env, filepath.Join(r.artifacts, "node-"+label+".log"), nil)
+	r.node, err = bcnacceptance.StartBCNNode(r.bin, r.home, env, filepath.Join(r.artifacts, "node-"+label+".log"), r.tap)
 	r.check(err)
 	ev := r.event(0, func(ev bcnacceptance.AuditEvent) bool { return ev.Name == "channel.connection.connected" })
 	id := fmt.Sprint(object(ev.Payload, "identity")["id"])
@@ -754,4 +770,42 @@ func (r *suite) requestCard() Message {
 	card := r.wait(r.target, func(m Message) bool { return m.Card && strings.Contains(m.Text, mark) })
 	r.cardMarker = mark
 	return card
+}
+
+func resolveAuditTapDir(tmp, fixtureDir string) (string, error) {
+	if dir := strings.TrimSpace(os.Getenv("BCN_FIXTURE_AUDIT_TAP_DIR")); dir != "" {
+		return dir, nil
+	}
+	if fixtureDir != "" {
+		sibling := filepath.Join(filepath.Dir(filepath.Clean(fixtureDir)), "starlink")
+		if info, err := os.Stat(filepath.Join(sibling, "plugin.toml")); err == nil && !info.IsDir() {
+			return sibling, nil
+		}
+	}
+	dst := filepath.Join(tmp, bcnacceptance.FixtureAuditTap)
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return "", fmt.Errorf("create embedded audit tap dir: %w", err)
+	}
+	err := fs.WalkDir(fixtures.FS, "starlink", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p == "starlink" {
+			return nil
+		}
+		rel := strings.TrimPrefix(p, "starlink/")
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		raw, err := fixtures.FS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0o600)
+	})
+	if err != nil {
+		return "", fmt.Errorf("extract embedded audit tap fixture: %w", err)
+	}
+	return dst, nil
 }
