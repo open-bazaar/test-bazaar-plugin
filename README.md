@@ -100,7 +100,16 @@ Quoted parents are sent while the node is stopped. The backfill level additional
 requires a quiet received event, persistence, and the echoed quoted content; this
 allows reconnect replay without mistaking it for proof of backfill.
 
-Released integrations use `channel@v0` and a published Go module version.
-While validating an unreleased shared-suite change, pin the same commit in the
-plugin's Go module dependency and `channel` Action so fixture and assertions agree.
-Publish the shared suite before switching the plugin back to `channel@v0`.
+Channel integrations always follow `offline@v0` and `channel@v0` without pinning
+`github.com/open-bazaar/test-bazaar-plugin` in their `tests/go.mod`. Both Actions
+wire a temporary `GOWORK` workspace pairing the checked-out `test-bazaar-plugin`
+action root with the plugin's `tests/` module so fixtures and Go assertions stay in
+lockstep. To run a channel plugin's Go tests locally against a checkout of this
+repository:
+
+```bash
+work_tmp="$(mktemp -d)"
+(cd "$work_tmp" && go work init /path/to/test-bazaar-plugin /path/to/plugin/tests)
+GOWORK="$work_tmp/go.work" go test -v -count=1 ./tests/...
+rm -rf "$work_tmp"
+```

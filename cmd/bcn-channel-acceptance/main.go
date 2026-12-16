@@ -69,7 +69,10 @@ func main() {
 		"BCN_E2E_ARTIFACTS="+artDir,
 	)
 
-	var cmd *exec.Cmd
+	var (
+		cmd     *exec.Cmd
+		cleanup func()
+	)
 	if strings.TrimSpace(*driverCmdFlag) != "" {
 		cmd = exec.Command("bash", "-euo", "pipefail", "-c", *driverCmdFlag)
 		cmd.Dir = absPluginDir
@@ -77,6 +80,17 @@ func main() {
 		dir := *driverGoDirFlag
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(absPluginDir, dir)
+		}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		var workFile string
+		workFile, cleanup, err = prepareGoWork(repoRoot, dir)
+		if err != nil {
+			fatal("prepare go.work: %v", err)
+		}
+		if workFile != "" {
+			env = setEnv(env, "GOWORK", workFile)
 		}
 		cmd = exec.Command("go", "test", "-v", "-timeout", "0", "-count=1", "-run", *driverGoRunFlag, "./...")
 		cmd.Dir = dir
@@ -87,10 +101,67 @@ func main() {
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		fatal("channel acceptance driver failed: %v", err)
+	runErr := cmd.Run()
+	if cleanup != nil {
+		cleanup()
+	}
+	if runErr != nil {
+		fatal("channel acceptance driver failed: %v", runErr)
 	}
 	fmt.Printf("PASS: %s channel acceptance succeeded\n", manifest.Name)
+}
+
+func prepareGoWork(repoRoot, moduleDir string) (string, func(), error) {
+	absRepo, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(absRepo); err == nil {
+		absRepo = resolved
+	}
+	absMod, err := filepath.Abs(moduleDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(absMod); err == nil {
+		absMod = resolved
+	}
+	if _, err := os.Stat(filepath.Join(absRepo, "go.mod")); err != nil {
+		return "", nil, nil
+	}
+	if _, err := os.Stat(filepath.Join(absMod, "go.mod")); err != nil {
+		return "", nil, nil
+	}
+	tmp, err := os.MkdirTemp("", "bcn-channel-gowork-*")
+	if err != nil {
+		return "", nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = resolved
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	args := []string{"work", "init", absRepo}
+	if absMod != absRepo {
+		args = append(args, absMod)
+	}
+	initCmd := exec.Command("go", args...)
+	initCmd.Dir = tmp
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("go %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return filepath.Join(tmp, "go.work"), cleanup, nil
+}
+
+func setEnv(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if k, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, key+"="+value)
 }
 
 func fatal(format string, args ...any) {
