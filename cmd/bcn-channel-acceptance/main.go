@@ -51,6 +51,7 @@ func main() {
 		fatal("could not locate test-bazaar-plugin fixtures/harness; pass --repo-root")
 	}
 	fixtureHarnessDir := filepath.Join(repoRoot, "fixtures", "harness")
+	fixtureAuditTapDir := filepath.Join(repoRoot, "fixtures", "starlink")
 
 	artDir, err := bcnacceptance.ArtifactDir(*artifactsFlag, manifest.Name+"-e2e")
 	if err != nil {
@@ -63,6 +64,7 @@ func main() {
 		"BCN_CHANNEL_PLUGIN_DIR="+absPluginDir,
 		"BCN_CHANNEL_PLUGIN_NAME="+manifest.Name,
 		"BCN_FIXTURE_HARNESS_DIR="+fixtureHarnessDir,
+		"BCN_FIXTURE_AUDIT_TAP_DIR="+fixtureAuditTapDir,
 		"BCN_SKIP_SCENARIOS="+strings.TrimSpace(*skipFlag),
 		"BCN_E2E_ARTIFACTS="+artDir,
 	)

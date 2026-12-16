@@ -181,8 +181,8 @@ local function bcc(session, args, input)
 	local p = process.spawn { command = command, args = argv, env = session.environment }
 	if input ~= nil then
 		p:write(input)
+		p:close_stdin()
 	end
-	p:close_stdin()
 	local lines, n = {}, 0
 	local line = p:read_line()
 	while line ~= nil do

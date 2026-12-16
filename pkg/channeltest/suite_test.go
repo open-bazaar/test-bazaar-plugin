@@ -1,9 +1,11 @@
 package channeltest
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -129,4 +131,83 @@ func TestVerifyConversationKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func zipEntries(t *testing.T, zipPath string) []string {
+	t.Helper()
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open zip %s: %v", zipPath, err)
+	}
+	defer zr.Close()
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+func TestPackageAuditTap(t *testing.T) {
+	writeMinimalTap := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := "name = \"e2e-audit-tap\"\nversion = \"0.5.0\"\nkind = \"starlink\"\nmain = \"main.lua\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "plugin.toml"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "main.lua"), []byte("return {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "marker.lua"), []byte("-- custom\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("env override", func(t *testing.T) {
+		customDir := filepath.Join(t.TempDir(), "custom-tap")
+		writeMinimalTap(t, customDir)
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", customDir)
+		outZip := filepath.Join(t.TempDir(), "tap.zip")
+		if err := packageAuditTap("", outZip); err != nil {
+			t.Fatalf("packageAuditTap: %v", err)
+		}
+		entries := zipEntries(t, outZip)
+		if !slices.Contains(entries, "marker.lua") {
+			t.Fatalf("entries = %v, want custom marker.lua", entries)
+		}
+	})
+
+	t.Run("sibling starlink dir", func(t *testing.T) {
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", "")
+		root := t.TempDir()
+		harnessDir := filepath.Join(root, "harness")
+		starlinkDir := filepath.Join(root, "starlink")
+		if err := os.MkdirAll(harnessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeMinimalTap(t, starlinkDir)
+		outZip := filepath.Join(t.TempDir(), "tap.zip")
+		if err := packageAuditTap(harnessDir, outZip); err != nil {
+			t.Fatalf("packageAuditTap: %v", err)
+		}
+		entries := zipEntries(t, outZip)
+		if !slices.Contains(entries, "marker.lua") {
+			t.Fatalf("entries = %v, want sibling marker.lua", entries)
+		}
+	})
+
+	t.Run("embedded fallback", func(t *testing.T) {
+		t.Setenv("BCN_FIXTURE_AUDIT_TAP_DIR", "")
+		tmp := t.TempDir()
+		outZip := filepath.Join(tmp, "tap.zip")
+		if err := packageAuditTap(filepath.Join(tmp, "standalone-harness"), outZip); err != nil {
+			t.Fatalf("packageAuditTap: %v", err)
+		}
+		entries := zipEntries(t, outZip)
+		if !slices.Contains(entries, "plugin.toml") || !slices.Contains(entries, "main.lua") {
+			t.Fatalf("entries = %v, want plugin.toml and main.lua", entries)
+		}
+	})
 }
