@@ -65,8 +65,8 @@ runs:
         EXTRA_DIR: ${{ inputs.extra-test-dir }}
         EXTRA_RUN: ${{ inputs.extra-test-run }}
       run: |
-        action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd -P)"
-        extra_dir="$(cd "$EXTRA_DIR" && pwd -P)"
+        action_root="$(cd "$GITHUB_ACTION_PATH/.." && pwd)"
+        extra_dir="$(cd "$EXTRA_DIR" && pwd)"
         if command -v cygpath >/dev/null 2>&1; then
           action_root_go="$(cygpath -m "$action_root")"
           extra_dir_go="$(cygpath -m "$extra_dir")"
@@ -77,7 +77,7 @@ runs:
         export BCN_FIXTURE_CHANNEL_DIR="$action_root_go/fixtures/channel"
         export BCN_FIXTURE_HARNESS_DIR="$action_root_go/fixtures/harness"
         export BCN_FIXTURE_AUDIT_TAP_DIR="$action_root_go/fixtures/starlink"
-        work_tmp="$(cd "$(mktemp -d)" && pwd -P)"
+        work_tmp="$(mktemp -d)"
         trap 'rm -rf "$work_tmp"' EXIT
         if [ -f "$action_root/go.mod" ] && [ -f "$extra_dir/go.mod" ]; then
           if [ "$action_root" = "$extra_dir" ]; then

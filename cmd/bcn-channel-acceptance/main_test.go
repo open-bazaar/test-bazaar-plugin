@@ -45,12 +45,8 @@ func TestProbeImport(t *testing.T) {
 	}
 
 	cmd := exec.Command("go", "test", "-v", "-count=1", "./...")
-	if resolved, err := filepath.EvalSymlinks(modDir); err == nil {
-		cmd.Dir = resolved
-	} else {
-		cmd.Dir = modDir
-	}
-	cmd.Env = setEnv(os.Environ(), "GOWORK", workFile)
+	cmd.Dir = modDir
+	cmd.Env = setEnv(setEnv(os.Environ(), "GOWORK", workFile), "PWD", modDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go test with GOWORK failed: %v\n%s", err, string(out))

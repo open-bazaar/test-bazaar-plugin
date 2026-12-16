@@ -81,9 +81,6 @@ func main() {
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(absPluginDir, dir)
 		}
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = resolved
-		}
 		var workFile string
 		workFile, cleanup, err = prepareGoWork(repoRoot, dir)
 		if err != nil {
@@ -116,15 +113,9 @@ func prepareGoWork(repoRoot, moduleDir string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if resolved, err := filepath.EvalSymlinks(absRepo); err == nil {
-		absRepo = resolved
-	}
 	absMod, err := filepath.Abs(moduleDir)
 	if err != nil {
 		return "", nil, err
-	}
-	if resolved, err := filepath.EvalSymlinks(absMod); err == nil {
-		absMod = resolved
 	}
 	if _, err := os.Stat(filepath.Join(absRepo, "go.mod")); err != nil {
 		return "", nil, nil
@@ -135,9 +126,6 @@ func prepareGoWork(repoRoot, moduleDir string) (string, func(), error) {
 	tmp, err := os.MkdirTemp("", "bcn-channel-gowork-*")
 	if err != nil {
 		return "", nil, err
-	}
-	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
-		tmp = resolved
 	}
 	cleanup := func() { _ = os.RemoveAll(tmp) }
 	args := []string{"work", "init", absRepo}
