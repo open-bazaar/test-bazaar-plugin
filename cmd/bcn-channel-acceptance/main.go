@@ -134,6 +134,7 @@ func prepareGoWork(repoRoot, moduleDir string) (string, func(), error) {
 	}
 	initCmd := exec.Command("go", args...)
 	initCmd.Dir = tmp
+	initCmd.Env = setEnv(os.Environ(), "GOWORK", "off")
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("go %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

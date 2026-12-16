@@ -109,7 +109,7 @@ repository:
 
 ```bash
 work_tmp="$(mktemp -d)"
-(cd "$work_tmp" && go work init /path/to/test-bazaar-plugin /path/to/plugin/tests)
+(cd "$work_tmp" && GOWORK=off go work init /path/to/test-bazaar-plugin /path/to/plugin/tests)
 GOWORK="$work_tmp/go.work" go test -v -count=1 ./tests/...
 rm -rf "$work_tmp"
 ```

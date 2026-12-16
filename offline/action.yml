@@ -81,9 +81,9 @@ runs:
         trap 'rm -rf "$work_tmp"' EXIT
         if [ -f "$action_root/go.mod" ] && [ -f "$extra_dir/go.mod" ]; then
           if [ "$action_root" = "$extra_dir" ]; then
-            (cd "$work_tmp" && go work init "$action_root_go")
+            (cd "$work_tmp" && GOWORK=off go work init "$action_root_go")
           else
-            (cd "$work_tmp" && go work init "$action_root_go" "$extra_dir_go")
+            (cd "$work_tmp" && GOWORK=off go work init "$action_root_go" "$extra_dir_go")
           fi
           if command -v cygpath >/dev/null 2>&1; then
             export GOWORK="$(cygpath -m "$work_tmp/go.work")"
